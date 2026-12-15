@@ -103,27 +103,30 @@ function computeHillshade(
       const lz = sinAlt;
 
       const dot = (nx * lx + ny * ly + nz * lz) / len;
-      out[idx] = Math.max(0.05, Math.min(1.0, 0.5 + (dot - 0.5) * 1.15));
+      out[idx] = Math.max(0.12, Math.min(0.95, 0.5 + (dot - 0.5) * 0.9));
     }
   }
   return out;
 }
 
 /**
- * Render a DemGrid onto an HTMLCanvasElement (used for live preview, collages, and high-DPI PNG export).
+ * Render a DemGrid onto an HTMLCanvasElement (used for live preview and high-DPI PNG export).
+ * scaleFactor > 1 renders crisp upscaled typography, borders, contours, and ridgelines for print.
  */
 export function renderTerrainToCanvas(
   canvas: HTMLCanvasElement,
   dem: DemGrid,
   opts: TerrainRenderOptions,
-  targetSize?: { width: number; height: number }
+  targetSize?: { width: number; height: number },
+  scaleFactor = 1
 ): void {
-  const padTop = opts.showTitle ? 64 : 24;
-  const padBottom = opts.showLegend ? 68 : 24;
-  const padSide = 28;
+  const s = Math.max(1, scaleFactor);
+  const padTop = Math.round((opts.showTitle ? 64 : 24) * s);
+  const padBottom = Math.round((opts.showLegend ? 68 : 24) * s);
+  const padSide = Math.round(28 * s);
 
-  const mapW = targetSize ? targetSize.width - padSide * 2 : dem.width;
-  const mapH = targetSize ? targetSize.height - padTop - padBottom : dem.height;
+  const mapW = targetSize ? targetSize.width - padSide * 2 : Math.round(dem.width * s);
+  const mapH = targetSize ? targetSize.height - padTop - padBottom : Math.round(dem.height * s);
 
   canvas.width = mapW + padSide * 2;
   canvas.height = mapH + padTop + padBottom;
@@ -139,40 +142,40 @@ export function renderTerrainToCanvas(
   if (opts.style === 'hypsometric') {
     renderHypsometricLayer(ctx, dem, opts, padSide, padTop, mapW, mapH, vmin, span);
   } else if (opts.style === 'ridgeline') {
-    renderRidgelineLayer(ctx, dem, opts, padSide, padTop, mapW, mapH, vmin, span);
+    renderRidgelineLayer(ctx, dem, opts, padSide, padTop, mapW, mapH, vmin, span, s);
   } else if (opts.style === 'contours') {
-    renderContoursLayer(ctx, dem, opts, padSide, padTop, mapW, mapH, vmin, vmax);
+    renderContoursLayer(ctx, dem, opts, padSide, padTop, mapW, mapH, vmin, vmax, s);
   }
 
   // Draw crisp GeoJSON boundary border
   if (opts.showBorder && opts.geometry) {
-    drawBoundaryOverlay(ctx, opts.geometry, dem.bbox, padSide, padTop, mapW, mapH, opts.bgColor);
+    drawBoundaryOverlay(ctx, opts.geometry, dem.bbox, padSide, padTop, mapW, mapH, opts.bgColor, s);
   }
 
   // Draw city markers & labels
   if (opts.showCities && opts.cities && opts.cities.length > 0) {
-    drawCitiesOverlay(ctx, opts.cities, dem.bbox, padSide, padTop, mapW, mapH);
+    drawCitiesOverlay(ctx, opts.cities, dem.bbox, padSide, padTop, mapW, mapH, s);
   }
 
   // Draw Title & Subtitle
   if (opts.showTitle && opts.title) {
     const isLightBg = isColorLight(opts.bgColor);
     ctx.fillStyle = isLightBg ? '#0f172a' : '#f8fafc';
-    ctx.font = '700 22px Inter, sans-serif';
+    ctx.font = `700 ${Math.round(22 * s)}px Inter, sans-serif`;
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.fillText(opts.title, canvas.width / 2, 26);
+    ctx.fillText(opts.title, canvas.width / 2, Math.round(26 * s));
 
     if (opts.subtitle) {
       ctx.fillStyle = isLightBg ? '#475569' : '#94a3b8';
-      ctx.font = '500 12px "JetBrains Mono", monospace';
-      ctx.fillText(opts.subtitle, canvas.width / 2, 46);
+      ctx.font = `500 ${Math.round(12 * s)}px "JetBrains Mono", monospace`;
+      ctx.fillText(opts.subtitle, canvas.width / 2, Math.round(46 * s));
     }
   }
 
   // Draw Elevation Colorbar Legend
   if (opts.showLegend) {
-    drawLegend(ctx, opts, vmin, vmax, canvas.width, canvas.height - 36);
+    drawLegend(ctx, opts, vmin, vmax, canvas.width, canvas.height - Math.round(36 * s), s);
   }
 }
 
@@ -254,7 +257,8 @@ function renderRidgelineLayer(
   drawW: number,
   drawH: number,
   vmin: number,
-  span: number
+  span: number,
+  scaleFactor = 1
 ) {
   const { width, height, elevations } = dem;
   const numLines = Math.max(20, Math.min(120, opts.ridgeLines));
@@ -263,7 +267,7 @@ function renderRidgelineLayer(
   const ampPx = (drawH / numLines) * 3.8 * opts.ridgeAmp;
 
   ctx.save();
-  ctx.lineWidth = 1.35;
+  ctx.lineWidth = 1.35 * scaleFactor;
   ctx.lineJoin = 'round';
 
   for (let l = 0; l < numLines; l++) {
@@ -339,7 +343,8 @@ function renderContoursLayer(
   drawW: number,
   drawH: number,
   vmin: number,
-  vmax: number
+  vmax: number,
+  scaleFactor = 1
 ) {
   const { width, height, elevations } = dem;
   // Downsample slightly for smooth fast marching-squares if very large
@@ -376,7 +381,7 @@ function renderContoursLayer(
     const lIdx = Math.round(t * 255) * 3;
     const isMajor = idx % 4 === 0;
     ctx.strokeStyle = `rgb(${lut[lIdx]}, ${lut[lIdx + 1]}, ${lut[lIdx + 2]})`;
-    ctx.lineWidth = isMajor ? 1.7 : 0.85;
+    ctx.lineWidth = (isMajor ? 1.7 : 0.85) * scaleFactor;
     ctx.beginPath();
     for (const poly of mp.coordinates) {
       for (const ring of poly) {
@@ -401,7 +406,8 @@ function drawBoundaryOverlay(
   oy: number,
   drawW: number,
   drawH: number,
-  bgColor: string
+  bgColor: string,
+  scaleFactor = 1
 ) {
   const [west, south, east, north] = bbox;
   const mercN = latToMercatorY(north);
@@ -414,7 +420,7 @@ function drawBoundaryOverlay(
 
   ctx.save();
   ctx.strokeStyle = isColorLight(bgColor) ? 'rgba(15, 23, 42, 0.85)' : 'rgba(248, 250, 252, 0.85)';
-  ctx.lineWidth = 1.4;
+  ctx.lineWidth = 1.4 * scaleFactor;
   ctx.beginPath();
 
   const trace = (rings: number[][][]) => {
@@ -445,7 +451,8 @@ function drawCitiesOverlay(
   ox: number,
   oy: number,
   drawW: number,
-  drawH: number
+  drawH: number,
+  scaleFactor = 1
 ) {
   const [west, south, east, north] = bbox;
   const mercN = latToMercatorY(north);
@@ -454,7 +461,7 @@ function drawCitiesOverlay(
   const spanX = Math.max(1e-9, east - west);
 
   ctx.save();
-  ctx.font = '600 11px Inter, sans-serif';
+  ctx.font = `600 ${Math.round(11 * scaleFactor)}px Inter, sans-serif`;
   ctx.textAlign = 'left';
   ctx.textBaseline = 'middle';
 
@@ -465,19 +472,19 @@ function drawCitiesOverlay(
 
     // Dot
     ctx.beginPath();
-    ctx.arc(x, y, 3.5, 0, Math.PI * 2);
+    ctx.arc(x, y, 3.5 * scaleFactor, 0, Math.PI * 2);
     ctx.fillStyle = '#ffffff';
     ctx.fill();
     ctx.strokeStyle = '#0f172a';
-    ctx.lineWidth = 1.5;
+    ctx.lineWidth = 1.5 * scaleFactor;
     ctx.stroke();
 
     // Label halo + text
     ctx.strokeStyle = 'rgba(15, 23, 42, 0.85)';
-    ctx.lineWidth = 3;
-    ctx.strokeText(city.name, x + 7, y);
+    ctx.lineWidth = 3 * scaleFactor;
+    ctx.strokeText(city.name, x + 7 * scaleFactor, y);
     ctx.fillStyle = '#ffffff';
-    ctx.fillText(city.name, x + 7, y);
+    ctx.fillText(city.name, x + 7 * scaleFactor, y);
   }
   ctx.restore();
 }
@@ -488,10 +495,11 @@ function drawLegend(
   vmin: number,
   vmax: number,
   canvasW: number,
-  y: number
+  y: number,
+  scaleFactor = 1
 ) {
-  const barW = Math.min(340, canvasW - 80);
-  const barH = 12;
+  const barW = Math.min(Math.round(340 * scaleFactor), canvasW - Math.round(80 * scaleFactor));
+  const barH = Math.round(12 * scaleFactor);
   const x0 = (canvasW - barW) / 2;
   const lut = getPaletteLUT(opts.paletteId, opts.steppedBands > 0 ? opts.steppedBands : undefined);
   const isLightBg = isColorLight(opts.bgColor);
@@ -502,6 +510,7 @@ function drawLegend(
     ctx.fillRect(x0 + i, y, 1.5, barH);
   }
   ctx.strokeStyle = isLightBg ? 'rgba(15,23,42,0.35)' : 'rgba(248,250,252,0.25)';
+  ctx.lineWidth = scaleFactor;
   ctx.strokeRect(x0, y, barW, barH);
 
   const mult = opts.unit === 'ft' ? 3.28084 : 1;
@@ -511,14 +520,14 @@ function drawLegend(
   const highVal = Math.round(vmax * mult).toLocaleString();
 
   ctx.fillStyle = isLightBg ? '#334155' : '#cbd5e1';
-  ctx.font = '500 10px "JetBrains Mono", monospace';
+  ctx.font = `500 ${Math.round(10 * scaleFactor)}px "JetBrains Mono", monospace`;
   ctx.textBaseline = 'top';
   ctx.textAlign = 'left';
-  ctx.fillText(`${lowVal} ${unitLabel}`, x0, y + barH + 5);
+  ctx.fillText(`${lowVal} ${unitLabel}`, x0, y + barH + Math.round(5 * scaleFactor));
   ctx.textAlign = 'center';
-  ctx.fillText(`${midVal} ${unitLabel}`, x0 + barW / 2, y + barH + 5);
+  ctx.fillText(`${midVal} ${unitLabel}`, x0 + barW / 2, y + barH + Math.round(5 * scaleFactor));
   ctx.textAlign = 'right';
-  ctx.fillText(`${highVal} ${unitLabel}`, x0 + barW, y + barH + 5);
+  ctx.fillText(`${highVal} ${unitLabel}`, x0 + barW, y + barH + Math.round(5 * scaleFactor));
 }
 
 function isColorLight(hex: string): boolean {
@@ -531,42 +540,85 @@ function isColorLight(hex: string): boolean {
 }
 
 /**
- * Generate a crisp vector SVG string for Contour or Ridgeline terrain maps (for plotters / laser cutters / print).
+ * Generate a crisp SVG matching the active style:
+ * - ridgeline: occlusion-filled vector profile paths
+ * - contours: marching-squares vector contour paths
+ * - hypsometric: embedded high-res relief raster + crisp vector title
  */
 export function exportTerrainSVG(dem: DemGrid, opts: TerrainRenderOptions): string {
-  const w = 1000;
-  const h = Math.round((dem.height / dem.width) * 1000);
+  const w = 1200;
+  const h = Math.round((dem.height / dem.width) * 1200);
   const vmin = opts.vmin ?? dem.minElev;
   const vmax = opts.vmax ?? dem.maxElev;
   const span = Math.max(1, vmax - vmin);
   const lut = getPaletteLUT(opts.paletteId);
+  const isLightBg = isColorLight(opts.bgColor);
 
-  const paths: string[] = [];
+  const elements: string[] = [];
+
+  if (opts.style === 'hypsometric') {
+    const off = document.createElement('canvas');
+    renderTerrainToCanvas(off, dem, opts, undefined, 2);
+    const dataUrl = off.toDataURL('image/png');
+    return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${off.width} ${off.height}" width="${off.width}" height="${off.height}">
+  <image href="${dataUrl}" width="${off.width}" height="${off.height}" />
+</svg>`;
+  }
 
   if (opts.style === 'ridgeline') {
-    const numLines = Math.max(20, Math.min(100, opts.ridgeLines));
+    const numLines = Math.max(20, Math.min(110, opts.ridgeLines));
     const ampPx = (h / numLines) * 3.8 * opts.ridgeAmp;
     for (let l = 0; l < numLines; l++) {
       const t = l / (numLines - 1);
       const srcY = Math.min(dem.height - 1, Math.floor(t * (dem.height - 1)));
-      const baseY = 40 + t * (h - 60);
-      const stepX = Math.max(1, Math.floor(dem.width / 200));
-      let d = '';
+      const baseY = 60 + t * (h - 90);
+      const stepX = Math.max(1, Math.floor(dem.width / 220));
+      let segPts: Array<{ x: number; y: number; norm: number }> = [];
+
+      const flush = () => {
+        if (segPts.length < 2) {
+          segPts = [];
+          return;
+        }
+        const avgNorm = segPts.reduce((a, b) => a + b.norm, 0) / segPts.length;
+        const lIdx = Math.round(Math.max(0, Math.min(1, avgNorm)) * 255) * 3;
+        const stroke =
+          opts.paletteId === 'monochrome_ink'
+            ? isLightBg
+              ? '#0f172a'
+              : '#f8fafc'
+            : `rgb(${lut[lIdx]},${lut[lIdx + 1]},${lut[lIdx + 2]})`;
+
+        const polyD =
+          `M ${segPts[0].x.toFixed(1)} ${(baseY + 2).toFixed(1)} ` +
+          segPts.map((pt) => `L ${pt.x.toFixed(1)} ${pt.y.toFixed(1)}`).join(' ') +
+          ` L ${segPts[segPts.length - 1].x.toFixed(1)} ${(baseY + 2).toFixed(1)} Z`;
+        const lineD = segPts
+          .map((pt, i) => `${i === 0 ? 'M' : 'L'} ${pt.x.toFixed(1)} ${pt.y.toFixed(1)}`)
+          .join(' ');
+        elements.push(`<path d="${polyD}" fill="${opts.bgColor}" stroke="none" />`);
+        elements.push(`<path d="${lineD}" fill="none" stroke="${stroke}" stroke-width="1.35" stroke-linejoin="round" />`);
+        segPts = [];
+      };
+
       for (let x = 0; x < dem.width; x += stepX) {
         const elev = dem.elevations[srcY * dem.width + x];
-        if (Number.isNaN(elev)) continue;
+        if (Number.isNaN(elev)) {
+          flush();
+          continue;
+        }
         const norm = Math.max(0, Math.min(1, (elev - vmin) / span));
-        const px = (40 + (x / (dem.width - 1)) * (w - 80)).toFixed(1);
-        const py = (baseY - norm * ampPx).toFixed(1);
-        d += d ? ` L ${px} ${py}` : `M ${px} ${py}`;
+        segPts.push({
+          x: 40 + (x / (dem.width - 1)) * (w - 80),
+          y: baseY - norm * ampPx,
+          norm,
+        });
       }
-      if (d) {
-        paths.push(`<path d="${d}" fill="none" stroke="#e2e8f0" stroke-width="1.2" />`);
-      }
+      flush();
     }
   } else {
     // Contour vector paths
-    const maxC = 260;
+    const maxC = 300;
     const scale = Math.min(1, maxC / Math.max(dem.width, dem.height));
     const cw = Math.max(32, Math.round(dem.width * scale));
     const ch = Math.max(32, Math.round(dem.height * scale));
@@ -579,11 +631,11 @@ export function exportTerrainSVG(dem: DemGrid, opts: TerrainRenderOptions): stri
         grid[y * cw + x] = Number.isNaN(v) ? vmin - 1000 : v;
       }
     }
-    const levels = Math.max(6, Math.min(25, opts.contourLevels));
+    const levels = Math.max(6, Math.min(28, opts.contourLevels));
     const thresholds = Array.from({ length: levels }, (_, i) => vmin + ((vmax - vmin) * (i + 1)) / (levels + 1));
     const polys = contours().size([cw, ch]).thresholds(thresholds)(grid);
     const sx = (w - 80) / cw;
-    const sy = (h - 80) / ch;
+    const sy = (h - 100) / ch;
 
     polys.forEach((mp, idx) => {
       const t = idx / Math.max(1, polys.length - 1);
@@ -594,20 +646,27 @@ export function exportTerrainSVG(dem: DemGrid, opts: TerrainRenderOptions): stri
         for (const ring of poly) {
           ring.forEach(([px, py], i) => {
             const rx = (40 + px * sx).toFixed(1);
-            const ry = (40 + py * sy).toFixed(1);
+            const ry = (60 + py * sy).toFixed(1);
             d += i === 0 ? `M ${rx} ${ry}` : ` L ${rx} ${ry}`;
           });
         }
       }
       if (d) {
-        paths.push(`<path d="${d}" fill="none" stroke="${stroke}" stroke-width="${idx % 4 === 0 ? 1.5 : 0.8}" />`);
+        elements.push(`<path d="${d}" fill="none" stroke="${stroke}" stroke-width="${idx % 4 === 0 ? 1.6 : 0.85}" />`);
       }
     });
   }
 
+  if (opts.showTitle && opts.title) {
+    const titleFill = isLightBg ? '#0f172a' : '#f8fafc';
+    elements.push(
+      `<text x="${w / 2}" y="34" text-anchor="middle" fill="${titleFill}" font-family="Inter, sans-serif" font-size="24" font-weight="700">${opts.title}</text>`
+    );
+  }
+
   return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${w} ${h}" width="${w}" height="${h}">
   <rect width="100%" height="100%" fill="${opts.bgColor}" />
-  ${paths.join('\n  ')}
+  ${elements.join('\n  ')}
 </svg>`;
 }
 

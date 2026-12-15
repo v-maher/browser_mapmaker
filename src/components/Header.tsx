@@ -1,6 +1,5 @@
 import {
   Mountain,
-  LayoutGrid,
   Globe2,
   Map as MapIcon,
   HardDrive,
@@ -18,8 +17,7 @@ interface HeaderProps {
 
 const MODES: Array<{ id: StudioMode; label: string; icon: typeof Mountain; hint: string }> = [
   { id: 'terrain', label: 'Terrain Studio', icon: Mountain, hint: 'Elevation, hillshade, bands, ridgelines & contours' },
-  { id: 'collage', label: 'Comparison Collage', icon: LayoutGrid, hint: 'Equal-scale small multiples (volcanoes, peaks, islands)' },
-  { id: 'topology', label: 'Geo & Topology', icon: Globe2, hint: 'Borders, degrees of separation, true-size & antipodes' },
+  { id: 'topology', label: 'Geo & Topology', icon: Globe2, hint: 'Degrees of separation, true-size comparator & custom maps' },
   { id: 'urban', label: 'Urban & Waterways', icon: MapIcon, hint: 'Minimalist road posters & street orientation compasses' },
 ];
 

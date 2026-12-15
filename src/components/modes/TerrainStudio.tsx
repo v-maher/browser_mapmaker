@@ -48,7 +48,7 @@ export function TerrainStudio({
 
   // Visual style state (all instant client-side!)
   const [style, setStyle] = useState<TerrainStyle>('hypsometric');
-  const [paletteId, setPaletteId] = useState<string>('gist_earth');
+  const [paletteId, setPaletteId] = useState<string>('swiss_imhof');
   const [steppedBands, setSteppedBands] = useState<number>(0);
   const [hillshade, setHillshade] = useState<boolean>(true);
   const [sunAzimuth, setSunAzimuth] = useState<number>(315);
@@ -65,6 +65,7 @@ export function TerrainStudio({
   const [ridgeLines, setRidgeLines] = useState<number>(60);
   const [ridgeAmp, setRidgeAmp] = useState<number>(1.2);
   const [contourLevels, setContourLevels] = useState<number>(14);
+  const [exportScale, setExportScale] = useState<number>(2);
   const [customTitle, setCustomTitle] = useState<string>(selectedArea.name);
   const [customSubtitle, setCustomSubtitle] = useState<string>('TOPOGRAPHIC RELIEF MAP');
 
@@ -171,38 +172,44 @@ export function TerrainStudio({
     selectedArea.cities,
   ]);
 
+  const currentRenderOpts = {
+    style,
+    paletteId,
+    steppedBands,
+    hillshade,
+    sunAzimuth,
+    sunAltitude,
+    vertExag,
+    floodEnabled,
+    floodLevelMeters,
+    showBorder,
+    showCities,
+    showLegend,
+    showTitle,
+    title: customTitle,
+    subtitle: customSubtitle,
+    unit,
+    bgColor,
+    ridgeLines,
+    ridgeAmp,
+    contourLevels,
+    geometry: selectedArea.geometry,
+    cities: selectedArea.cities,
+  };
+
   const handleExportPNG = () => {
-    if (!canvasRef.current) return;
+    if (!dem) return;
+    const off = document.createElement('canvas');
+    renderTerrainToCanvas(off, dem, currentRenderOpts, undefined, exportScale);
     const link = document.createElement('a');
-    link.download = `${selectedArea.name.toLowerCase().replace(/\s+/g, '_')}_${style}.png`;
-    link.href = canvasRef.current.toDataURL('image/png');
+    link.download = `${selectedArea.name.toLowerCase().replace(/\s+/g, '_')}_${style}_${exportScale}x.png`;
+    link.href = off.toDataURL('image/png');
     link.click();
   };
 
   const handleExportSVG = () => {
     if (!dem) return;
-    const svg = exportTerrainSVG(dem, {
-      style: style === 'ridgeline' ? 'ridgeline' : 'contours',
-      paletteId,
-      steppedBands,
-      hillshade,
-      sunAzimuth,
-      sunAltitude,
-      vertExag,
-      floodEnabled,
-      floodLevelMeters,
-      showBorder,
-      showCities,
-      showLegend,
-      showTitle,
-      title: customTitle,
-      subtitle: customSubtitle,
-      unit,
-      bgColor,
-      ridgeLines,
-      ridgeAmp,
-      contourLevels,
-    });
+    const svg = exportTerrainSVG(dem, currentRenderOpts);
     const blob = new Blob([svg], { type: 'image/svg+xml' });
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
@@ -346,6 +353,16 @@ export function TerrainStudio({
         {/* Floating Export Bar */}
         {dem && (
           <div className="absolute bottom-5 left-1/2 -translate-x-1/2 flex items-center gap-2 px-3 py-2 rounded-xl bg-slate-900/95 backdrop-blur border border-slate-700/80 shadow-2xl">
+            <select
+              value={exportScale}
+              onChange={(e) => setExportScale(Number(e.target.value))}
+              className="px-2 py-1.5 rounded-lg bg-slate-950 border border-slate-800 text-xs text-slate-200 font-mono"
+              title="Output PNG resolution multiplier (combine with Print DEM resolution for maximum detail)"
+            >
+              <option value={1}>1× Native ({dem.width}px)</option>
+              <option value={2}>2× HD ({dem.width * 2}px)</option>
+              <option value={4}>4× Print ({dem.width * 4}px)</option>
+            </select>
             <button
               onClick={handleExportPNG}
               className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-xs font-semibold text-white transition-colors cursor-pointer"
@@ -356,10 +373,10 @@ export function TerrainStudio({
             <button
               onClick={handleExportSVG}
               className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-medium text-slate-200 transition-colors cursor-pointer"
-              title="Export vector contours or ridgelines as SVG for laser cutters / plotters"
+              title="Export current map style as SVG"
             >
               <FileCode2 className="w-3.5 h-3.5 text-sky-400" />
-              Vector SVG
+              Export SVG
             </button>
             <button
               onClick={handleExportSTL}

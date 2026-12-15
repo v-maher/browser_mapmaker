@@ -1,6 +1,6 @@
 import type { Feature, Polygon, MultiPolygon } from 'geojson';
 
-export type StudioMode = 'terrain' | 'collage' | 'topology' | 'urban';
+export type StudioMode = 'terrain' | 'topology' | 'urban';
 
 export type BBox = [number, number, number, number]; // [west, south, east, north]
 

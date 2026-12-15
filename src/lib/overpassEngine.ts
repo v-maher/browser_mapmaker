@@ -101,18 +101,25 @@ function computeBearingHistogram(ways: OsmPolyline[]): { bearings: number[]; gri
 
 export async function fetchUrbanDataset(
   bbox: BBox,
-  signal?: AbortSignal
+  options?: { signal?: AbortSignal; majorRoadsOnly?: boolean }
 ): Promise<{ dataset: UrbanDataset; fromCache: boolean }> {
-  const cacheKey = `osm:${bbox.map((v) => v.toFixed(4)).join(',')}`;
+  const majorOnly = Boolean(options?.majorRoadsOnly);
+  const cacheKey = `osm:${majorOnly ? 'major:' : 'all:'}${bbox.map((v) => v.toFixed(4)).join(',')}`;
   const cached = await getCachedOsm<UrbanDataset>(cacheKey);
   if (cached) {
     return { dataset: cached, fromCache: true };
   }
 
   const [w, s, e, n] = bbox;
-  const query = `[out:json][timeout:25];
+  const areaKm2 = estimateBBoxAreaKm2(bbox);
+  const hwRegex = majorOnly
+    ? areaKm2 > 450
+      ? '^(motorway|trunk|primary|secondary)$'
+      : '^(motorway|trunk|primary|secondary|tertiary)$'
+    : '^(motorway|trunk|primary|secondary|tertiary|residential|unclassified|living_street)$';
+  const query = `[out:json][timeout:60];
 (
-  way["highway"~"^(motorway|trunk|primary|secondary|tertiary|residential|unclassified|living_street)$"](${s},${w},${n},${e});
+  way["highway"~"${hwRegex}"](${s},${w},${n},${e});
   way["waterway"~"^(river|canal|stream)$"](${s},${w},${n},${e});
 );
 out body geom;`;
@@ -124,7 +131,7 @@ out body geom;`;
         method: 'POST',
         headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
         body: `data=${encodeURIComponent(query)}`,
-        signal,
+        signal: options?.signal,
       });
       if (!res.ok) throw new Error(`Overpass HTTP ${res.status}`);
       const json = (await res.json()) as {

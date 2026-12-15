@@ -5,7 +5,6 @@ import { clearAllCache, getStorageStats } from './lib/storage';
 import { Header } from './components/Header';
 import { StorageModal } from './components/StorageModal';
 import { TerrainStudio } from './components/modes/TerrainStudio';
-import { CollageStudio } from './components/modes/CollageStudio';
 import { GeoTopologyLab } from './components/modes/GeoTopologyLab';
 import { UrbanPosters } from './components/modes/UrbanPosters';
 
@@ -47,9 +46,6 @@ export default function App() {
           onSelectArea={setSelectedArea}
           onCacheUpdated={() => void refreshStorage()}
         />
-      )}
-      {mode === 'collage' && (
-        <CollageStudio onCacheUpdated={() => void refreshStorage()} />
       )}
       {mode === 'topology' && <GeoTopologyLab />}
       {mode === 'urban' && (

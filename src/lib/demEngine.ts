@@ -40,9 +40,9 @@ function latToMercatorY(lat: number): number {
 }
 
 const TARGET_MAX_DIM: Record<ResolutionPreset, number> = {
-  draft: 600,
-  standard: 1200,
-  print: 2200,
+  draft: 700,
+  standard: 1400,
+  print: 2800,
 };
 
 const MAX_TILES_FOR_PRESET: Record<ResolutionPreset, number> = {
