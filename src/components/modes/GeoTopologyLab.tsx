@@ -92,6 +92,7 @@ export function GeoTopologyLab() {
   };
 
   const handleCountryClick = (idx: number) => {
+    if (tool === 'truesize') return; // In True-Size mode, use dropdown so placing/moving doesn't accidentally switch countries
     if (tool === 'custom') {
       setCustomColors((prev) => ({
         ...prev,
@@ -117,7 +118,7 @@ export function GeoTopologyLab() {
     const blob = new Blob([svgStr], { type: 'image/svg+xml' });
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
-    link.download = `mapnerd_${tool}.svg`;
+    link.download = `mapinasnap_${tool}.svg`;
     link.href = url;
     link.click();
     URL.revokeObjectURL(url);
@@ -136,7 +137,7 @@ export function GeoTopologyLab() {
       ctx.scale(3, 3);
       ctx.drawImage(img, 0, 0);
       const link = document.createElement('a');
-      link.download = `mapnerd_${tool}.png`;
+      link.download = `mapinasnap_${tool}.png`;
       link.href = c.toDataURL('image/png');
       link.click();
     };
@@ -146,7 +147,7 @@ export function GeoTopologyLab() {
   return (
     <div className="flex-1 flex min-h-0 overflow-hidden">
       {/* LEFT SIDEBAR: Lab Tools */}
-      <aside className="w-76 shrink-0 border-r border-slate-800/90 bg-slate-900/60 overflow-y-auto p-4 space-y-5">
+      <aside className="w-68 shrink-0 border-r border-slate-800/90 bg-slate-900/60 overflow-y-auto p-3 space-y-4">
         <div className="space-y-1.5">
           <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-400 mb-2">
             Topology &amp; Geo Modes
@@ -296,7 +297,7 @@ export function GeoTopologyLab() {
             {nodes.map((node) => {
               const d = pathGen(node.feature);
               if (!d) return null;
-              const isHover = hoveredIdx === node.index;
+              const isHover = tool !== 'truesize' && hoveredIdx === node.index;
               return (
                 <path
                   key={node.id}
@@ -304,8 +305,10 @@ export function GeoTopologyLab() {
                   fill={getFillColor(node)}
                   stroke={isHover ? '#ffffff' : '#0b1120'}
                   strokeWidth={isHover ? 1.4 : 0.6}
-                  className="transition-colors duration-100 cursor-pointer"
-                  onMouseEnter={() => setHoveredIdx(node.index)}
+                  className={tool === 'truesize' ? 'transition-colors duration-100' : 'transition-colors duration-100 cursor-pointer'}
+                  onMouseEnter={() => {
+                    if (tool !== 'truesize') setHoveredIdx(node.index);
+                  }}
                   onClick={() => handleCountryClick(node.index)}
                 />
               );

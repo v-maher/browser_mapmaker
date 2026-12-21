@@ -9,14 +9,14 @@ export interface ColorPalette {
 export const COLOR_PALETTES: ColorPalette[] = [
   {
     id: 'swiss_imhof',
-    name: 'Swiss Relief (Imhof)',
+    name: 'Swiss Relief',
     kind: 'continuous',
     stops: ['#4a6b53', '#6c8c69', '#9cb084', '#c7c49b', '#d1b894', '#bd9b7b', '#9c7e6c', '#b8b2ab', '#e8e6e1'],
     description: 'Calm, museum-grade Swiss shaded relief palette',
   },
   {
     id: 'national_park',
-    name: 'National Park Atlas',
+    name: 'National Park',
     kind: 'continuous',
     stops: ['#3d5a4c', '#627d63', '#8fa07a', '#bfb893', '#c9a87c', '#a88768', '#846d60', '#a9a29c', '#dedad4'],
     description: 'Muted pine valleys, warm sandstone ridges, and stone peaks',
@@ -37,7 +37,7 @@ export const COLOR_PALETTES: ColorPalette[] = [
   },
   {
     id: 'vintage_atlas',
-    name: 'Vintage Parchment',
+    name: 'Vintage Atlas',
     kind: 'continuous',
     stops: ['#7c9178', '#a1b08e', '#c7c8a3', '#dcd0ae', '#cbb08a', '#b08c68', '#8e6d53', '#dfd8cc'],
     description: 'Soft antique printed cartographic hypsometric tint',
@@ -50,15 +50,64 @@ export const COLOR_PALETTES: ColorPalette[] = [
     description: 'Desaturated editorial cool-to-warm elevation ramp',
   },
   {
+    id: 'arctic_ice',
+    name: 'Arctic Ice',
+    kind: 'continuous',
+    stops: ['#1a2e44', '#2c4c6b', '#496f8f', '#7297b2', '#9fbcd1', '#c7dbe8', '#e6eff5', '#f8fafc'],
+    description: 'Deep glacial navy to crisp snow white',
+  },
+  {
+    id: 'volcanic_basalt',
+    name: 'Volcanic Basalt',
+    kind: 'continuous',
+    stops: ['#1c1917', '#352f2c', '#574a42', '#7c6252', '#a67758', '#c4916a', '#d6b28f', '#ebe2d8'],
+    description: 'Dark lava rock rising into warm ash and pumice',
+  },
+  {
+    id: 'autumn_ridge',
+    name: 'Autumn Ridge',
+    kind: 'continuous',
+    stops: ['#3a4f41', '#637352', '#999660', '#c79e58', '#c97b4b', '#a85740', '#7d443c', '#d9cfc7'],
+    description: 'Forest moss, golden ochre, and russet ridges',
+  },
+  {
+    id: 'emerald_relief',
+    name: 'Emerald Relief',
+    kind: 'continuous',
+    stops: ['#13382c', '#1f5443', '#31755d', '#4f9678', '#7ab596', '#a9cfb7', '#d4e6d9', '#f0f7f2'],
+    description: 'Lush monochrome emerald topographic gradient',
+  },
+  {
+    id: 'sepia_ink',
+    name: 'Sepia Ink',
+    kind: 'continuous',
+    stops: ['#291d16', '#453226', '#664c3a', '#8a6b54', '#ad8e75', '#ccb29b', '#e3d2c1', '#f5ede4'],
+    description: 'Classic warm sepia etching tones',
+  },
+  {
+    id: 'blueprint_topo',
+    name: 'Blueprint Topo',
+    kind: 'continuous',
+    stops: ['#0c2240', '#163963', '#235387', '#3a71ab', '#5d93c7', '#8db8de', '#bfd9f0', '#eaf3fc'],
+    description: 'Architectural cyanotype blue elevation ramp',
+  },
+  {
+    id: 'ocean_bathymetry',
+    name: 'Bathymetry',
+    kind: 'continuous',
+    stops: ['#081d38', '#0e355e', '#1a5582', '#317ba3', '#60a3bd', '#9bc7cf', '#d6c8a5', '#9c8a6b', '#e6e1d8'],
+    description: 'Deep ocean trenches to coastal shelves and land',
+  },
+  {
     id: 'monochrome_ink',
-    name: 'Minimalist Charcoal',
+    name: 'Charcoal Ink',
     kind: 'continuous',
     stops: ['#111827', '#1f2937', '#334155', '#475569', '#64748b', '#94a3b8', '#cbd5e1', '#e5e7eb'],
     description: 'Refined slate grayscale for minimalist posters',
   },
   {
     id: 'stepped_natural',
-    name: 'Stepped Natural Bands',
+    name: 'Stepped Natural',
     kind: 'stepped',
     stops: [
       '#466352',
@@ -76,7 +125,7 @@ export const COLOR_PALETTES: ColorPalette[] = [
   },
   {
     id: 'spectral_vivid',
-    name: 'Classic Spectral (Bold)',
+    name: 'Classic Spectral',
     kind: 'continuous',
     stops: ['#5e4fa2', '#3288bd', '#66c2a5', '#abdda4', '#e6f598', '#fee08b', '#fdae61', '#f46d43', '#d53e4f'],
     description: 'High-contrast classic scientific spectrum',
@@ -93,9 +142,11 @@ const lutCache = new Map<string, Uint8Array>();
 
 /**
  * Build a 256-entry RGB lookup table (768 bytes) for fast per-pixel shading.
+ * bandCount >= 2 overrides continuous palettes with discrete elevation bands.
  */
 export function getPaletteLUT(paletteId: string, bandCount?: number): Uint8Array {
-  const key = `${paletteId}:${bandCount ?? 'default'}`;
+  const effectiveBands = bandCount && bandCount >= 2 ? bandCount : 0;
+  const key = `${paletteId}:${effectiveBands}`;
   const existing = lutCache.get(key);
   if (existing) return existing;
 
@@ -103,8 +154,8 @@ export function getPaletteLUT(paletteId: string, bandCount?: number): Uint8Array
   const rgbStops = palette.stops.map(hexToRgb);
   const lut = new Uint8Array(256 * 3);
 
-  const isStepped = palette.kind === 'stepped' || (bandCount !== undefined && bandCount > 0);
-  const steps = bandCount && bandCount > 1 ? bandCount : rgbStops.length;
+  const isStepped = palette.kind === 'stepped' || effectiveBands >= 2;
+  const steps = effectiveBands >= 2 ? effectiveBands : rgbStops.length;
 
   for (let i = 0; i < 256; i++) {
     let t = i / 255;

@@ -1,5 +1,8 @@
+import { VectorTile } from '@mapbox/vector-tile';
+import { PbfReader } from 'pbf';
 import type { BBox } from '../types';
-import { getCachedOsm, putCachedOsm } from './storage';
+import { getCachedTile, putCachedTile } from './storage';
+import { latToTileY, lonToTileX } from './demEngine';
 
 export interface OsmPolyline {
   kind: 'motorway' | 'primary' | 'secondary' | 'residential' | 'waterway';
@@ -14,10 +17,22 @@ export interface UrbanDataset {
   fetchedAt: number;
 }
 
-const OVERPASS_ENDPOINTS = [
-  'https://overpass-api.de/api/interpreter',
-  'https://overpass.kumi.systems/api/interpreter',
-];
+const OPENFREEMAP_TILEJSON = 'https://tiles.openfreemap.org/planet';
+
+let cachedTileTemplate: string | null = null;
+const inFlight = new Map<string, Promise<{ dataset: UrbanDataset; fromCache: boolean }>>();
+
+async function getVectorTileTemplate(signal?: AbortSignal): Promise<string> {
+  if (cachedTileTemplate) return cachedTileTemplate;
+  const res = await fetch(OPENFREEMAP_TILEJSON, { signal, mode: 'cors' });
+  if (!res.ok) throw new Error(`OpenFreeMap TileJSON HTTP ${res.status}`);
+  const json = (await res.json()) as { tiles?: string[] };
+  if (!json.tiles || json.tiles.length === 0) {
+    throw new Error('OpenFreeMap TileJSON missing tile URL template');
+  }
+  cachedTileTemplate = json.tiles[0];
+  return cachedTileTemplate;
+}
 
 export function estimateBBoxAreaKm2(bbox: BBox): number {
   const [w, s, e, n] = bbox;
@@ -27,10 +42,16 @@ export function estimateBBoxAreaKm2(bbox: BBox): number {
   return widthKm * heightKm;
 }
 
-/**
- * Clamp a large bounding box to a centered city-sized slice (default 8km x 8km)
- * so client-side Overpass queries remain fast and polite.
- */
+export function bboxContains(outer: BBox, inner: BBox): boolean {
+  const eps = 1e-4;
+  return (
+    inner[0] >= outer[0] - eps &&
+    inner[1] >= outer[1] - eps &&
+    inner[2] <= outer[2] + eps &&
+    inner[3] <= outer[3] + eps
+  );
+}
+
 export function clampToCitySlice(bbox: BBox, maxWidthKm = 8): BBox {
   const centerLon = (bbox[0] + bbox[2]) / 2;
   const centerLat = (bbox[1] + bbox[3]) / 2;
@@ -41,21 +62,20 @@ export function clampToCitySlice(bbox: BBox, maxWidthKm = 8): BBox {
   return [centerLon - dLon, centerLat - dLat, centerLon + dLon, centerLat + dLat];
 }
 
-function classifyWay(tags: Record<string, string> | undefined): OsmPolyline['kind'] | null {
-  if (!tags) return null;
-  if (tags.waterway || tags.natural === 'water') return 'waterway';
-  const hw = tags.highway;
-  if (!hw) return null;
-  if (['motorway', 'motorway_link', 'trunk', 'trunk_link'].includes(hw)) return 'motorway';
-  if (['primary', 'primary_link'].includes(hw)) return 'primary';
-  if (['secondary', 'secondary_link', 'tertiary', 'tertiary_link'].includes(hw)) return 'secondary';
-  if (['residential', 'unclassified', 'living_street', 'service'].includes(hw)) return 'residential';
+function classifyRoadClass(
+  cls: string | undefined,
+  majorOnly: boolean
+): OsmPolyline['kind'] | null {
+  if (!cls) return null;
+  if (cls === 'motorway' || cls === 'trunk') return 'motorway';
+  if (cls === 'primary') return 'primary';
+  if (cls === 'secondary' || cls === 'tertiary') return 'secondary';
+  if (!majorOnly && (cls === 'minor' || cls === 'service' || cls === 'residential' || cls === 'unclassified')) {
+    return 'residential';
+  }
   return null;
 }
 
-/**
- * Compute 36-bin (10-degree) bidirectional street orientation histogram & grid-order score.
- */
 function computeBearingHistogram(ways: OsmPolyline[]): { bearings: number[]; gridOrderScore: number } {
   const bins = new Array<number>(36).fill(0);
   let totalWeight = 0;
@@ -75,15 +95,14 @@ function computeBearingHistogram(ways: OsmPolyline[]): { bearings: number[]; gri
       if (deg < 0) deg += 360;
       const opp = (deg + 180) % 360;
 
-      const b1 = Math.floor(deg / 10) % 36;
-      const b2 = Math.floor(opp / 10) % 36;
+      const b1 = Math.floor(((deg + 5) % 360) / 10) % 36;
+      const b2 = Math.floor(((opp + 5) % 360) / 10) % 36;
       bins[b1] += len;
       bins[b2] += len;
       totalWeight += len * 2;
     }
   }
 
-  // Shannon entropy over the 36 bins -> orientation order (1 - normalized entropy)
   let entropy = 0;
   if (totalWeight > 0) {
     for (const v of bins) {
@@ -93,81 +112,183 @@ function computeBearingHistogram(ways: OsmPolyline[]): { bearings: number[]; gri
       }
     }
   }
-  const maxEntropy = Math.log(36);
-  const gridOrderScore = totalWeight > 0 ? Math.round(Math.max(0, Math.min(100, (1 - entropy / maxEntropy) * 140))) : 0;
+  // Geoff Boeing's published Orientation Order (phi):
+  // Perfect 4-way grid has entropy H_g = ln(4); uniform random has H_max = ln(36).
+  // phi = 1 - ((H_o - H_g) / (H_max - H_g))^2
+  const hGrid = Math.log(4);
+  const hMax = Math.log(36);
+  const normalized = Math.max(0, Math.min(1, (entropy - hGrid) / (hMax - hGrid)));
+  const gridOrderScore =
+    totalWeight > 0 ? Math.round((1 - normalized * normalized) * 100) : 0;
 
   return { bearings: bins, gridOrderScore };
 }
 
+export function cropUrbanDataset(source: UrbanDataset, targetBBox: BBox): UrbanDataset {
+  const [w, s, e, n] = targetBBox;
+  const croppedWays = source.ways.filter((way) =>
+    way.coords.some(([lon, lat]) => lon >= w && lon <= e && lat >= s && lat <= n)
+  );
+  const { bearings, gridOrderScore } = computeBearingHistogram(croppedWays);
+  return {
+    bbox: targetBBox,
+    ways: croppedWays,
+    bearings,
+    gridOrderScore,
+    fetchedAt: source.fetchedAt,
+  };
+}
+
+function chooseVectorZoom(bbox: BBox, majorOnly: boolean): number {
+  const widthKm = Math.sqrt(Math.max(1, estimateBBoxAreaKm2(bbox)));
+  if (majorOnly) {
+    if (widthKm <= 12) return 12;
+    if (widthKm <= 28) return 11;
+    return 10;
+  }
+  if (widthKm <= 4) return 14;
+  if (widthKm <= 10) return 13;
+  if (widthKm <= 22) return 12;
+  return 11;
+}
+
+function tilePointToLonLat(
+  tx: number,
+  ty: number,
+  z: number,
+  px: number,
+  py: number,
+  extent: number
+): [number, number] {
+  const n = Math.pow(2, z);
+  const lon = ((tx + px / extent) / n) * 360 - 180;
+  const mercY = Math.PI - (2 * Math.PI * (ty + py / extent)) / n;
+  const lat = (180 / Math.PI) * Math.atan(0.5 * (Math.exp(mercY) - Math.exp(-mercY)));
+  return [lon, lat];
+}
+
+/**
+ * Fetch roads & waterways directly from OpenFreeMap CDN vector tiles (PBF),
+ * decoded 100% client-side with zero Overpass rate limits and sub-second speed.
+ */
 export async function fetchUrbanDataset(
   bbox: BBox,
   options?: { signal?: AbortSignal; majorRoadsOnly?: boolean }
 ): Promise<{ dataset: UrbanDataset; fromCache: boolean }> {
   const majorOnly = Boolean(options?.majorRoadsOnly);
-  const cacheKey = `osm:${majorOnly ? 'major:' : 'all:'}${bbox.map((v) => v.toFixed(4)).join(',')}`;
-  const cached = await getCachedOsm<UrbanDataset>(cacheKey);
-  if (cached) {
-    return { dataset: cached, fromCache: true };
-  }
+  const key = `ofm-urban:${majorOnly ? 'major' : 'all'}:${bbox.map((v) => v.toFixed(4)).join(',')}`;
 
-  const [w, s, e, n] = bbox;
-  const areaKm2 = estimateBBoxAreaKm2(bbox);
-  const hwRegex = majorOnly
-    ? areaKm2 > 450
-      ? '^(motorway|trunk|primary|secondary)$'
-      : '^(motorway|trunk|primary|secondary|tertiary)$'
-    : '^(motorway|trunk|primary|secondary|tertiary|residential|unclassified|living_street)$';
-  const query = `[out:json][timeout:60];
-(
-  way["highway"~"${hwRegex}"](${s},${w},${n},${e});
-  way["waterway"~"^(river|canal|stream)$"](${s},${w},${n},${e});
-);
-out body geom;`;
+  const existing = inFlight.get(key);
+  if (existing) return existing;
 
-  let lastErr: unknown = null;
-  for (const endpoint of OVERPASS_ENDPOINTS) {
-    try {
-      const res = await fetch(endpoint, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-        body: `data=${encodeURIComponent(query)}`,
-        signal: options?.signal,
-      });
-      if (!res.ok) throw new Error(`Overpass HTTP ${res.status}`);
-      const json = (await res.json()) as {
-        elements?: Array<{
-          type: string;
-          tags?: Record<string, string>;
-          geometry?: Array<{ lon: number; lat: number }>;
-        }>;
-      };
+  const run = (async () => {
+    const template = await getVectorTileTemplate(options?.signal);
+    const z = chooseVectorZoom(bbox, majorOnly);
+    const [west, south, east, north] = bbox;
 
-      const ways: OsmPolyline[] = [];
-      for (const el of json.elements ?? []) {
-        if (el.type !== 'way' || !el.geometry || el.geometry.length < 2) continue;
-        const kind = classifyWay(el.tags);
-        if (!kind) continue;
-        ways.push({
-          kind,
-          coords: el.geometry.map((pt) => [pt.lon, pt.lat]),
-        });
+    const x0 = Math.max(0, lonToTileX(west, z));
+    const x1 = Math.min(Math.pow(2, z) - 1, lonToTileX(east, z));
+    const y0 = Math.max(0, latToTileY(north, z));
+    const y1 = Math.min(Math.pow(2, z) - 1, latToTileY(south, z));
+
+    const tiles: Array<{ z: number; x: number; y: number }> = [];
+    for (let y = y0; y <= y1; y++) {
+      for (let x = x0; x <= x1; x++) {
+        tiles.push({ z, x, y });
       }
+    }
 
-      const { bearings, gridOrderScore } = computeBearingHistogram(ways);
-      const dataset: UrbanDataset = {
+    const ways: OsmPolyline[] = [];
+    let allCached = true;
+    const CONCURRENCY = 6;
+    let cursor = 0;
+
+    const worker = async () => {
+      while (cursor < tiles.length) {
+        if (options?.signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+        const t = tiles[cursor++];
+        const cacheKey = `ofm-pbf/${t.z}/${t.x}/${t.y}`;
+        let blob = await getCachedTile(cacheKey);
+        if (!blob) {
+          allCached = false;
+          const url = template
+            .replace('{z}', String(t.z))
+            .replace('{x}', String(t.x))
+            .replace('{y}', String(t.y));
+          const res = await fetch(url, { signal: options?.signal, mode: 'cors' });
+          if (!res.ok) continue;
+          blob = await res.blob();
+          void putCachedTile(cacheKey, blob);
+        }
+
+        const buf = await blob.arrayBuffer();
+        if (buf.byteLength === 0) continue;
+        const vt = new VectorTile(new PbfReader(new Uint8Array(buf)) as never);
+
+        // Roads from OpenMapTiles `transportation` layer
+        const roadLayer = vt.layers['transportation'];
+        if (roadLayer) {
+          const extent = roadLayer.extent || 4096;
+          for (let i = 0; i < roadLayer.length; i++) {
+            const feat = roadLayer.feature(i);
+            if (feat.type !== 2) continue; // LineString only
+            const kind = classifyRoadClass(String(feat.properties['class'] ?? ''), majorOnly);
+            if (!kind) continue;
+            const geom = feat.loadGeometry();
+            for (const line of geom) {
+              if (line.length < 2) continue;
+              const coords: Array<[number, number]> = line.map((pt) =>
+                tilePointToLonLat(t.x, t.y, t.z, pt.x, pt.y, extent)
+              );
+              ways.push({ kind, coords });
+            }
+          }
+        }
+
+        // Rivers & canals from `waterway` layer
+        const waterLayer = vt.layers['waterway'];
+        if (waterLayer) {
+          const extent = waterLayer.extent || 4096;
+          for (let i = 0; i < waterLayer.length; i++) {
+            const feat = waterLayer.feature(i);
+            if (feat.type !== 2) continue;
+            const geom = feat.loadGeometry();
+            for (const line of geom) {
+              if (line.length < 2) continue;
+              const coords: Array<[number, number]> = line.map((pt) =>
+                tilePointToLonLat(t.x, t.y, t.z, pt.x, pt.y, extent)
+              );
+              ways.push({ kind: 'waterway', coords });
+            }
+          }
+        }
+      }
+    };
+
+    await Promise.all(Array.from({ length: Math.min(CONCURRENCY, tiles.length) }, () => worker()));
+
+    // Filter to ways touching the requested bounding box
+    const clippedWays = ways.filter((way) =>
+      way.coords.some(([lon, lat]) => lon >= west && lon <= east && lat >= south && lat <= north)
+    );
+
+    const { bearings, gridOrderScore } = computeBearingHistogram(clippedWays);
+    return {
+      dataset: {
         bbox,
-        ways,
+        ways: clippedWays,
         bearings,
         gridOrderScore,
         fetchedAt: Date.now(),
-      };
-      void putCachedOsm(cacheKey, dataset);
-      return { dataset, fromCache: false };
-    } catch (err) {
-      if ((err as Error).name === 'AbortError') throw err;
-      lastErr = err;
-    }
-  }
+      },
+      fromCache: allCached,
+    };
+  })();
 
-  throw lastErr instanceof Error ? lastErr : new Error('Failed to fetch OpenStreetMap data');
+  inFlight.set(key, run);
+  try {
+    return await run;
+  } finally {
+    inFlight.delete(key);
+  }
 }

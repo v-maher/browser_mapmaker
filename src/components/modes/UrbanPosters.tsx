@@ -10,11 +10,14 @@ import {
 } from 'lucide-react';
 import type { BBox } from '../../types';
 import {
+  bboxContains,
   clampToCitySlice,
+  cropUrbanDataset,
   fetchUrbanDataset,
   type UrbanDataset,
 } from '../../lib/overpassEngine';
 import { searchPlaceNominatim } from '../../lib/boundaries';
+import { SliderInput } from '../SliderInput';
 
 interface CityPreset {
   name: string;
@@ -109,6 +112,7 @@ function renderUrbanPoster(
   theme: PosterTheme,
   cityName: string,
   subtitle: string,
+  gridDimsLabel: string,
   showCompassOnPoster: boolean,
   size: number
 ) {
@@ -169,19 +173,20 @@ function renderUrbanPoster(
   ctx.strokeRect(pad, pad, mapSize, mapSize);
   ctx.globalAlpha = 1;
 
+  // Footer typography: ALWAYS show grid dimensions; show GRID ORDER only if rose is toggled ON
   ctx.fillStyle = theme.text;
   ctx.font = `700 ${Math.round(32 * scale)}px Inter, sans-serif`;
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
   ctx.fillText(cityName.toUpperCase(), canvas.width / 2, size + Math.round(36 * scale));
 
+  const footerMeta = showCompassOnPoster
+    ? `${subtitle}  •  ${gridDimsLabel.toUpperCase()}  •  GRID ORDER: ${dataset.gridOrderScore}/100`
+    : `${subtitle}  •  ${gridDimsLabel.toUpperCase()}`;
+
   ctx.fillStyle = theme.subtext;
   ctx.font = `500 ${Math.round(13 * scale)}px "JetBrains Mono", monospace`;
-  ctx.fillText(
-    `${subtitle}  •  GRID ORDER: ${dataset.gridOrderScore}/100`,
-    canvas.width / 2,
-    size + Math.round(72 * scale)
-  );
+  ctx.fillText(footerMeta, canvas.width / 2, size + Math.round(72 * scale));
 
   if (showCompassOnPoster) {
     const cx = canvas.width - Math.round(78 * scale);
@@ -199,8 +204,8 @@ function renderUrbanPoster(
     ctx.globalAlpha = 0.9;
     ctx.fillStyle = theme.motorway;
     dataset.bearings.forEach((val, idx) => {
-      const a0 = ((idx * 10 - 90) * Math.PI) / 180;
-      const a1 = (((idx + 1) * 10 - 90) * Math.PI) / 180;
+      const a0 = ((idx * 10 - 95) * Math.PI) / 180;
+      const a1 = ((idx * 10 - 85) * Math.PI) / 180;
       const r = (val / maxBin) * maxR;
       ctx.beginPath();
       ctx.moveTo(0, 0);
@@ -219,8 +224,8 @@ export function UrbanPosters({ onCacheUpdated }: UrbanPostersProps) {
     lat: CITY_PRESETS[0].lat,
   });
   const [subtitle, setSubtitle] = useState('41.88° N, 87.63° W');
-  const [distUnit, setDistUnit] = useState<DistanceUnit>('km');
-  const [sliceKm, setSliceKm] = useState(5); // stored in km (e.g. 0.5..25)
+  const [distUnit, setDistUnit] = useState<DistanceUnit>('mi');
+  const [sliceKm, setSliceKm] = useState(3 * KM_PER_MILE);
   const [majorRoadsOnly, setMajorRoadsOnly] = useState(false);
   const [themeId, setThemeId] = useState('midnight_gold');
   const [showCompassOnPoster, setShowCompassOnPoster] = useState(true);
@@ -232,30 +237,56 @@ export function UrbanPosters({ onCacheUpdated }: UrbanPostersProps) {
   const [error, setError] = useState<string | null>(null);
   const [query, setQuery] = useState('');
 
+  // Keep in-memory larger datasets per city+detail so shrinking a grid (15x15 -> 10x10) is INSTANT!
+  const memoryPoolRef = useRef<Array<{ majorOnly: boolean; data: UrbanDataset }>>([]);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const abortRef = useRef<AbortController | null>(null);
 
   const theme = THEMES.find((t) => t.id === themeId) ?? THEMES[0];
 
+  const sliceMiles = Math.max(1, Math.min(25, Math.round(sliceKm / KM_PER_MILE)));
+  const displaySliceLabel =
+    distUnit === 'mi'
+      ? `${sliceMiles} mi × ${sliceMiles} mi`
+      : `${Math.round(sliceKm)} km × ${Math.round(sliceKm)} km`;
+
   const loadCity = useCallback(
     async (name: string, lon: number, lat: number, km: number, majorOnly: boolean) => {
       abortRef.current?.abort();
-      const ac = new AbortController();
-      abortRef.current = ac;
-      setLoading(true);
-      setError(null);
+      const targetBBox: BBox = clampToCitySlice([lon - 0.1, lat - 0.1, lon + 0.1, lat + 0.1], km);
+
       setCityName(name);
       setActiveCoords({ lon, lat });
       const ns = lat >= 0 ? 'N' : 'S';
       const ew = lon >= 0 ? 'E' : 'W';
       setSubtitle(`${Math.abs(lat).toFixed(2)}° ${ns}, ${Math.abs(lon).toFixed(2)}° ${ew}`);
+      setError(null);
+
+      // Instant local crop if we already have a superset grid in memory with compatible detail
+      const superset = memoryPoolRef.current.find(
+        (entry) =>
+          (entry.majorOnly === majorOnly || (!entry.majorOnly && majorOnly)) &&
+          bboxContains(entry.data.bbox, targetBBox)
+      );
+      if (superset) {
+        const cropped = cropUrbanDataset(superset.data, targetBBox);
+        setDataset(cropped);
+        setFromCache(true);
+        setLoading(false);
+        return;
+      }
+
+      const ac = new AbortController();
+      abortRef.current = ac;
+      setLoading(true);
 
       try {
-        const bbox: BBox = clampToCitySlice([lon - 0.1, lat - 0.1, lon + 0.1, lat + 0.1], km);
-        const res = await fetchUrbanDataset(bbox, {
+        const res = await fetchUrbanDataset(targetBBox, {
           signal: ac.signal,
           majorRoadsOnly: majorOnly,
         });
+        memoryPoolRef.current.unshift({ majorOnly, data: res.dataset });
+        if (memoryPoolRef.current.length > 6) memoryPoolRef.current.pop();
         setDataset(res.dataset);
         setFromCache(res.fromCache);
         onCacheUpdated();
@@ -264,7 +295,7 @@ export function UrbanPosters({ onCacheUpdated }: UrbanPostersProps) {
           setError(
             err instanceof Error
               ? err.message
-              : 'Overpass query failed — try enabling "Major roads only" for very large grids'
+              : 'Overpass query failed — retry or enable "Major roads only"'
           );
         }
       } finally {
@@ -283,20 +314,21 @@ export function UrbanPosters({ onCacheUpdated }: UrbanPostersProps) {
 
   useEffect(() => {
     if (!dataset || !canvasRef.current) return;
+    // Apply instant client-side filtering when hiding residential streets
+    const viewDataset = majorRoadsOnly
+      ? { ...dataset, ways: dataset.ways.filter((w) => w.kind !== 'residential') }
+      : dataset;
     renderUrbanPoster(
       canvasRef.current,
-      dataset,
+      viewDataset,
       theme,
       cityName,
       subtitle,
+      displaySliceLabel,
       showCompassOnPoster,
       900
     );
-  }, [dataset, theme, cityName, subtitle, showCompassOnPoster]);
-
-  const handleUnitSwitch = (next: DistanceUnit) => {
-    setDistUnit(next);
-  };
+  }, [dataset, majorRoadsOnly, theme, cityName, subtitle, displaySliceLabel, showCompassOnPoster]);
 
   const handleSearch = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -307,8 +339,8 @@ export function UrbanPosters({ onCacheUpdated }: UrbanPostersProps) {
       const res = await searchPlaceNominatim(query.trim());
       if (res.length > 0) {
         const top = res[0];
-        const lon = (top.bbox[0] + top.bbox[2]) / 2;
-        const lat = (top.bbox[1] + top.bbox[3]) / 2;
+        const lon = top.center ? top.center[0] : (top.bbox[0] + top.bbox[2]) / 2;
+        const lat = top.center ? top.center[1] : (top.bbox[1] + top.bbox[3]) / 2;
         await loadCity(top.name, lon, lat, sliceKm, majorRoadsOnly);
       } else {
         setError('City not found');
@@ -322,78 +354,85 @@ export function UrbanPosters({ onCacheUpdated }: UrbanPostersProps) {
 
   const handleExportPNG = () => {
     if (!dataset) return;
+    const viewDataset = majorRoadsOnly
+      ? { ...dataset, ways: dataset.ways.filter((w) => w.kind !== 'residential') }
+      : dataset;
     const off = document.createElement('canvas');
-    renderUrbanPoster(off, dataset, theme, cityName, subtitle, showCompassOnPoster, exportSize);
+    renderUrbanPoster(
+      off,
+      viewDataset,
+      theme,
+      cityName,
+      subtitle,
+      displaySliceLabel,
+      showCompassOnPoster,
+      exportSize
+    );
     const link = document.createElement('a');
-    link.download = `${cityName.toLowerCase().replace(/\s+/g, '_')}_street_poster_${exportSize}px.png`;
+    link.download = `mapinasnap_${cityName.toLowerCase().replace(/\s+/g, '_')}_streets_${exportSize}px.png`;
     link.href = off.toDataURL('image/png');
     link.click();
   };
 
   const maxBin = dataset ? Math.max(1e-6, ...dataset.bearings) : 1;
-  const sliceMiles = Math.max(1, Math.min(25, Math.round(sliceKm / KM_PER_MILE)));
-  const displaySliceLabel =
-    distUnit === 'mi'
-      ? `${sliceMiles} mi × ${sliceMiles} mi`
-      : `${Math.round(sliceKm)} km × ${Math.round(sliceKm)} km`;
 
   return (
     <div className="flex-1 flex min-h-0 overflow-hidden">
-      {/* LEFT SIDEBAR */}
-      <aside className="w-84 shrink-0 border-r border-slate-800/90 bg-slate-900/60 overflow-y-auto p-4 space-y-5">
-        <div className="space-y-2">
-          <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+      {/* LEFT SIDEBAR: Compact Single-Screen */}
+      <aside className="w-72 shrink-0 border-r border-slate-800/90 bg-slate-900/60 overflow-y-auto p-3 space-y-3">
+        <div className="space-y-1.5">
+          <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
             Search Any City
           </div>
-          <form onSubmit={handleSearch} className="flex gap-1.5">
+          <form onSubmit={handleSearch} className="flex gap-1">
             <div className="relative flex-1">
-              <Search className="w-3.5 h-3.5 text-slate-500 absolute left-2.5 top-2" />
+              <Search className="w-3 h-3 text-slate-500 absolute left-2 top-2" />
               <input
                 type="text"
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
                 placeholder="San Francisco, Kyoto, Rome..."
-                className="w-full pl-8 pr-2.5 py-1.5 rounded-lg bg-slate-950 border border-slate-800 text-xs text-slate-100"
+                className="w-full pl-7 pr-2 py-1 rounded-md bg-slate-950 border border-slate-800 text-[11px] text-slate-100"
               />
             </div>
             <button
               type="submit"
               disabled={loading}
-              className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-xs font-semibold text-white cursor-pointer disabled:opacity-50"
+              className="px-2.5 py-1 rounded-md bg-emerald-600 hover:bg-emerald-500 text-[11px] font-semibold text-white cursor-pointer disabled:opacity-50"
             >
               Go
             </button>
           </form>
 
-          <div className="grid grid-cols-2 gap-1.5 pt-1">
+          <div className="grid grid-cols-3 gap-1">
             {CITY_PRESETS.map((c) => (
               <button
                 key={c.name}
                 onClick={() => void loadCity(c.name, c.lon, c.lat, sliceKm, majorRoadsOnly)}
-                className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs transition-colors cursor-pointer ${
+                className={`flex items-center gap-1 px-1.5 py-1 rounded-md border text-[10px] transition-colors cursor-pointer ${
                   cityName === c.name
                     ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
                     : 'bg-slate-950 border-slate-800 text-slate-300 hover:bg-slate-800'
                 }`}
               >
-                <MapPin className="w-3 h-3 shrink-0" />
+                <MapPin className="w-2.5 h-2.5 shrink-0" />
                 <span className="truncate">{c.name}</span>
               </button>
             ))}
           </div>
         </div>
 
-        {/* Grid Size with km / m Switch */}
-        <div className="space-y-2.5 pt-4 border-t border-slate-800/80">
+        {/* Grid Size with km / mi Switch + Numeric Input */}
+        <div className="space-y-2 pt-2.5 border-t border-slate-800/80">
           <div className="flex items-center justify-between">
-            <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+            <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
               Grid Extent
             </span>
-            <div className="flex gap-1 bg-slate-950 p-0.5 rounded-lg border border-slate-800 text-[11px]">
-              {(['km', 'mi'] as DistanceUnit[]).map((u) => (
+            <div className="flex gap-0.5 bg-slate-950 p-0.5 rounded border border-slate-800 text-[10px]">
+              {(['mi', 'km'] as DistanceUnit[]).map((u) => (
                 <button
                   key={u}
-                  onClick={() => handleUnitSwitch(u)}
+                  onClick={() => setDistUnit(u)}
                   className={`px-2 py-0.5 rounded font-mono cursor-pointer ${
                     distUnit === u ? 'bg-slate-800 text-slate-100' : 'text-slate-400'
                   }`}
@@ -404,50 +443,47 @@ export function UrbanPosters({ onCacheUpdated }: UrbanPostersProps) {
             </div>
           </div>
 
-          <div className="flex justify-between text-[11px] text-slate-400">
-            <span>Square Footprint</span>
-            <span className="font-mono text-emerald-300">{displaySliceLabel}</span>
-          </div>
-
-          {distUnit === 'km' ? (
-            <input
-              type="range"
-              min={2}
-              max={40}
-              step={1}
-              value={Math.round(sliceKm)}
-              onChange={(e) => {
-                const v = Number(e.target.value);
-                setSliceKm(v);
-                if (v >= 14) setMajorRoadsOnly(true);
-              }}
-              className="w-full accent-emerald-500"
-            />
-          ) : (
-            <input
-              type="range"
+          {distUnit === 'mi' ? (
+            <SliderInput
+              label="Square Size"
+              value={sliceMiles}
               min={1}
               max={25}
-              step={1}
-              value={sliceMiles}
-              onChange={(e) => {
-                const mi = Number(e.target.value);
+              suffix="mi"
+              onChange={(mi) => {
                 const km = mi * KM_PER_MILE;
                 setSliceKm(km);
-                if (km >= 14) setMajorRoadsOnly(true);
+                if (mi >= 5) setMajorRoadsOnly(true);
               }}
-              className="w-full accent-emerald-500"
+            />
+          ) : (
+            <SliderInput
+              label="Square Size"
+              value={Math.round(sliceKm)}
+              min={2}
+              max={40}
+              suffix="km"
+              onChange={(km) => {
+                setSliceKm(km);
+                if (km >= 8) setMajorRoadsOnly(true);
+              }}
             />
           )}
 
-          <label className="flex items-center gap-2 text-[11px] text-slate-300 cursor-pointer">
+          <label className="flex items-center gap-1.5 text-[10px] text-slate-300 cursor-pointer">
             <input
               type="checkbox"
               checked={majorRoadsOnly}
-              onChange={(e) => setMajorRoadsOnly(e.target.checked)}
+              onChange={(e) => {
+                const next = e.target.checked;
+                setMajorRoadsOnly(next);
+                if (!next && dataset && !dataset.ways.some((w) => w.kind === 'residential')) {
+                  void loadCity(cityName, activeCoords.lon, activeCoords.lat, sliceKm, false);
+                }
+              }}
               className="accent-emerald-500"
             />
-            Major roads &amp; rivers only (faster for {distUnit === 'mi' ? '>8 mi' : '>12 km'})
+            Major roads &amp; rivers only (hide local streets)
           </label>
 
           <button
@@ -455,92 +491,90 @@ export function UrbanPosters({ onCacheUpdated }: UrbanPostersProps) {
               void loadCity(cityName, activeCoords.lon, activeCoords.lat, sliceKm, majorRoadsOnly)
             }
             disabled={loading}
-            className="w-full flex items-center justify-center gap-1.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-xs font-semibold text-white cursor-pointer"
+            className="w-full flex items-center justify-center gap-1.5 py-1.5 rounded-md bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-[11px] font-semibold text-white cursor-pointer"
           >
-            <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
-            Reload Grid ({displaySliceLabel})
+            <RefreshCw className={`w-3 h-3 ${loading ? 'animate-spin' : ''}`} />
+            Apply Grid ({displaySliceLabel})
           </button>
         </div>
 
-        {/* Poster Themes + Color Legend */}
-        <div className="space-y-2.5 pt-4 border-t border-slate-800/80">
-          <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
-            Poster Theme &amp; Legend
+        {/* Poster Themes + Compact Legend */}
+        <div className="space-y-2 pt-2.5 border-t border-slate-800/80">
+          <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+            Theme &amp; Legend
           </div>
-          <div className="grid grid-cols-2 gap-2">
+          <div className="grid grid-cols-2 gap-1.5">
             {THEMES.map((t) => (
               <button
                 key={t.id}
                 onClick={() => setThemeId(t.id)}
-                className={`p-2 rounded-xl border text-left transition-all cursor-pointer ${
+                className={`p-1.5 rounded-lg border text-left transition-all cursor-pointer ${
                   themeId === t.id
                     ? 'border-emerald-400 ring-1 ring-emerald-400/40'
                     : 'border-slate-800 hover:border-slate-700'
                 }`}
                 style={{ backgroundColor: t.bg }}
               >
-                <div className="text-xs font-semibold" style={{ color: t.text }}>
+                <div className="text-[11px] font-semibold" style={{ color: t.text }}>
                   {t.name}
                 </div>
-                <div className="flex gap-1 mt-1.5">
-                  <span className="w-3 h-1.5 rounded-full" style={{ backgroundColor: t.motorway }} />
-                  <span className="w-3 h-1.5 rounded-full" style={{ backgroundColor: t.primary }} />
-                  <span className="w-3 h-1.5 rounded-full" style={{ backgroundColor: t.waterway }} />
+                <div className="flex gap-1 mt-1">
+                  <span className="w-3 h-1 rounded-full" style={{ backgroundColor: t.motorway }} />
+                  <span className="w-3 h-1 rounded-full" style={{ backgroundColor: t.primary }} />
+                  <span className="w-3 h-1 rounded-full" style={{ backgroundColor: t.waterway }} />
                 </div>
               </button>
             ))}
           </div>
 
-          {/* Explicit Line Color Legend */}
-          <div className="p-2.5 rounded-lg bg-slate-950 border border-slate-800 space-y-1.5 text-[11px]">
+          <div className="p-2 rounded-md bg-slate-950 border border-slate-800 grid grid-cols-2 gap-x-2 gap-y-1 text-[10px]">
             {[
-              { label: 'Motorways / Highways', color: theme.motorway, h: 'h-1' },
-              { label: 'Primary Arterials', color: theme.primary, h: 'h-0.5' },
-              { label: 'Secondary Roads', color: theme.secondary, h: 'h-0.5' },
-              { label: 'Residential Streets', color: theme.residential, h: 'h-0.5' },
-              { label: 'Rivers & Waterways', color: theme.waterway, h: 'h-1' },
+              { label: 'Highways', color: theme.motorway },
+              { label: 'Primary', color: theme.primary },
+              { label: 'Secondary', color: theme.secondary },
+              { label: 'Local', color: theme.residential },
+              { label: 'Waterways', color: theme.waterway },
             ].map((row) => (
-              <div key={row.label} className="flex items-center gap-2 text-slate-300">
-                <span className={`w-5 rounded-full shrink-0 ${row.h}`} style={{ backgroundColor: row.color }} />
+              <div key={row.label} className="flex items-center gap-1.5 text-slate-300">
+                <span className="w-3.5 h-1 rounded-full shrink-0" style={{ backgroundColor: row.color }} />
                 <span>{row.label}</span>
               </div>
             ))}
           </div>
 
-          <label className="flex items-center gap-2 pt-1 text-xs text-slate-300 cursor-pointer">
+          <label className="flex items-center gap-1.5 text-[11px] text-slate-300 cursor-pointer">
             <input
               type="checkbox"
               checked={showCompassOnPoster}
               onChange={(e) => setShowCompassOnPoster(e.target.checked)}
               className="accent-emerald-500"
             />
-            Embed orientation rose on poster
+            Show Orientation Rose &amp; Grid Order
           </label>
         </div>
 
-        {/* Street Orientation Compass Card */}
-        {dataset && (
-          <div className="pt-4 border-t border-slate-800/80 space-y-2">
+        {/* Compact Street Orientation Compass Card */}
+        {dataset && showCompassOnPoster && (
+          <div className="pt-2.5 border-t border-slate-800/80 space-y-1.5">
             <div className="flex items-center justify-between">
-              <div className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-slate-400">
-                <Compass className="w-3.5 h-3.5 text-amber-400" />
-                <span>Street Orientation</span>
+              <div className="flex items-center gap-1 text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                <Compass className="w-3 h-3 text-amber-400" />
+                <span>Orientation Rose</span>
               </div>
-              <span className="text-[11px] font-mono text-emerald-300">
+              <span className="text-[10px] font-mono text-emerald-300">
                 Order: {dataset.gridOrderScore}/100
               </span>
             </div>
 
-            <div className="p-3 rounded-xl bg-slate-950 border border-slate-800 flex flex-col items-center">
-              <svg viewBox="-100 -100 200 200" className="w-36 h-36">
+            <div className="p-2 rounded-lg bg-slate-950 border border-slate-800 flex items-center gap-2.5">
+              <svg viewBox="-100 -100 200 200" className="w-20 h-20 shrink-0">
                 <circle r="85" fill="none" stroke="#1e293b" strokeWidth="1" />
-                <circle r="45" fill="none" stroke="#1e293b" strokeWidth="1" strokeDasharray="3 3" />
                 <line x1="-85" y1="0" x2="85" y2="0" stroke="#1e293b" strokeWidth="1" />
                 <line x1="0" y1="-85" x2="0" y2="85" stroke="#1e293b" strokeWidth="1" />
                 {dataset.bearings.map((val, idx) => {
                   const r = (val / maxBin) * 82;
-                  const a0 = ((idx * 10 - 90) * Math.PI) / 180;
-                  const a1 = (((idx + 1) * 10 - 90) * Math.PI) / 180;
+                  const a0 = ((idx * 10 - 95) * Math.PI) / 180;
+                  const a1 = ((idx * 10 - 85) * Math.PI) / 180;
                   const x0 = Math.cos(a0) * r;
                   const y0 = Math.sin(a0) * r;
                   const x1 = Math.cos(a1) * r;
@@ -556,56 +590,55 @@ export function UrbanPosters({ onCacheUpdated }: UrbanPostersProps) {
                     />
                   );
                 })}
-                <text x="0" y="-89" textAnchor="middle" fill="#94a3b8" fontSize="10" fontFamily="monospace">
-                  N
-                </text>
               </svg>
-              <div className="text-[11px] font-mono text-slate-400 mt-1 flex items-center gap-2">
-                <span>{dataset.ways.length.toLocaleString()} ways</span>
-                {fromCache && (
-                  <span className="flex items-center gap-0.5 text-sky-300">
-                    <Zap className="w-3 h-3" /> Cached
-                  </span>
-                )}
+              <div className="text-[10px] text-slate-400 space-y-1">
+                <div className="font-mono text-slate-300 flex items-center gap-1.5">
+                  <span>{dataset.ways.length.toLocaleString()} ways</span>
+                  {fromCache && (
+                    <span className="flex items-center gap-0.5 text-sky-300">
+                      <Zap className="w-2.5 h-2.5" /> Instant
+                    </span>
+                  )}
+                </div>
+                <p className="text-[9.5px] leading-snug text-slate-500">
+                  70+ = strict grid (Chicago); &lt;35 = organic (Paris).
+                </p>
               </div>
-              <p className="text-[10px] text-slate-500 text-center mt-2 leading-relaxed">
-                Each 10° wedge shows total street length pointing in that compass direction.
-                <strong className="text-slate-400"> Order 70+</strong> = strict N/S/E/W grid (e.g. Chicago);
-                <strong className="text-slate-400"> &lt;35</strong> = organic streets (e.g. Paris).
-              </p>
             </div>
           </div>
         )}
       </aside>
 
       {/* MAIN POSTER VIEWPORT */}
-      <main className="flex-1 relative studio-canvas-bg flex flex-col items-center justify-center p-6 overflow-hidden">
+      <main className="flex-1 relative studio-canvas-bg flex flex-col items-center justify-center p-4 overflow-hidden">
         {loading && (
-          <div className="absolute top-4 left-1/2 -translate-x-1/2 z-20 flex items-center gap-2 px-4 py-2 rounded-xl bg-slate-900/95 border border-slate-700 text-xs text-slate-200 shadow-xl">
-            <Loader2 className="w-4 h-4 text-emerald-400 animate-spin" />
+          <div className="absolute top-3 left-1/2 -translate-x-1/2 z-20 flex items-center gap-2 px-3.5 py-1.5 rounded-lg bg-slate-900/95 border border-slate-700 text-xs text-slate-200 shadow-xl">
+            <Loader2 className="w-3.5 h-3.5 text-emerald-400 animate-spin" />
             Fetching OpenStreetMap geometry for {cityName} ({displaySliceLabel})...
           </div>
         )}
 
         {error && (
-          <div className="mb-4 px-4 py-2.5 rounded-xl bg-rose-500/15 border border-rose-500/35 text-xs text-rose-200 max-w-md text-center">
+          <div className="mb-3 px-3.5 py-2 rounded-lg bg-rose-500/15 border border-rose-500/35 text-xs text-rose-200 max-w-md text-center">
             {error}
           </div>
         )}
 
         {dataset && (
-          <canvas
-            ref={canvasRef}
-            className="max-w-full max-h-[calc(100vh-150px)] w-auto h-auto rounded-xl shadow-2xl border border-slate-800"
-          />
+          <div className="pb-10 flex items-center justify-center">
+            <canvas
+              ref={canvasRef}
+              className="max-w-full max-h-[calc(100vh-120px)] w-auto h-auto rounded-xl shadow-2xl border border-slate-800"
+            />
+          </div>
         )}
 
         {dataset && (
-          <div className="absolute bottom-5 left-1/2 -translate-x-1/2 flex items-center gap-2 px-3 py-2 rounded-xl bg-slate-900/95 backdrop-blur border border-slate-700/80 shadow-xl">
+          <div className="absolute bottom-3 left-1/2 -translate-x-1/2 flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-slate-900/95 backdrop-blur border border-slate-700/80 shadow-xl">
             <select
               value={exportSize}
               onChange={(e) => setExportSize(Number(e.target.value))}
-              className="px-2 py-1 rounded-lg bg-slate-950 border border-slate-800 text-xs text-slate-200 font-mono"
+              className="px-2 py-1 rounded-md bg-slate-950 border border-slate-800 text-[11px] text-slate-200 font-mono"
             >
               <option value={1200}>1200px (Web)</option>
               <option value={2400}>2400px (Print HD)</option>
@@ -613,10 +646,10 @@ export function UrbanPosters({ onCacheUpdated }: UrbanPostersProps) {
             </select>
             <button
               onClick={handleExportPNG}
-              className="flex items-center gap-2 px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-xs font-semibold text-white cursor-pointer"
+              className="flex items-center gap-1.5 px-3 py-1 rounded-md bg-emerald-600 hover:bg-emerald-500 text-[11px] font-semibold text-white cursor-pointer"
             >
               <Download className="w-3.5 h-3.5" />
-              Export Poster PNG
+              Export PNG
             </button>
           </div>
         )}

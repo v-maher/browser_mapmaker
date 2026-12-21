@@ -215,14 +215,16 @@ export async function fetchDemGrid(options: {
   };
   report();
 
-  // Stitch into an offscreen tile mosaic canvas
-  const mosaic = document.createElement('canvas');
-  mosaic.width = cols * TILE_SIZE;
-  mosaic.height = rows * TILE_SIZE;
-  const mctx = mosaic.getContext('2d', { willReadFrequently: true })!;
-  // Fill with sea-level Terrarium encoding (32768 -> R=128, G=0, B=0)
-  mctx.fillStyle = 'rgb(128, 0, 0)';
-  mctx.fillRect(0, 0, mosaic.width, mosaic.height);
+  // Decode each 256x256 tile 1:1 into a Float32Array meter mosaic (NEVER resample Terrarium RGB via drawImage!)
+  const mosaicW = cols * TILE_SIZE;
+  const mosaicH = rows * TILE_SIZE;
+  const mosaicMeters = new Float32Array(mosaicW * mosaicH);
+  mosaicMeters.fill(NaN);
+
+  const tileCanvas = document.createElement('canvas');
+  tileCanvas.width = TILE_SIZE;
+  tileCanvas.height = TILE_SIZE;
+  const tctx = tileCanvas.getContext('2d', { willReadFrequently: true })!;
 
   const CONCURRENCY = 6;
   let cursor = 0;
@@ -249,9 +251,31 @@ export async function fetchDemGrid(options: {
       }
 
       if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
-      const bmp = await createImageBitmap(blob);
-      mctx.drawImage(bmp, tile.col * TILE_SIZE, tile.row * TILE_SIZE);
+      // colorSpaceConversion: 'none' guarantees bit-exact Terrarium RGB channels
+      const bmp = await createImageBitmap(blob, {
+        colorSpaceConversion: 'none',
+        premultiplyAlpha: 'none',
+      });
+      tctx.clearRect(0, 0, TILE_SIZE, TILE_SIZE);
+      tctx.drawImage(bmp, 0, 0, TILE_SIZE, TILE_SIZE);
       bmp.close();
+
+      const tRgba = tctx.getImageData(0, 0, TILE_SIZE, TILE_SIZE).data;
+      const baseX = tile.col * TILE_SIZE;
+      const baseY = tile.row * TILE_SIZE;
+
+      for (let ty = 0; ty < TILE_SIZE; ty++) {
+        const dstRow = (baseY + ty) * mosaicW + baseX;
+        const srcRow = ty * TILE_SIZE;
+        for (let tx = 0; tx < TILE_SIZE; tx++) {
+          const p = (srcRow + tx) * 4;
+          if (tRgba[p + 3] < 250) continue;
+          const elev = tRgba[p] * 256 + tRgba[p + 1] + tRgba[p + 2] / 256 - 32768;
+          if (elev >= -11000 && elev <= 9000) {
+            mosaicMeters[dstRow + tx] = elev;
+          }
+        }
+      }
 
       completed++;
       report();
@@ -260,7 +284,7 @@ export async function fetchDemGrid(options: {
 
   await Promise.all(Array.from({ length: Math.min(CONCURRENCY, tiles.length) }, () => worker()));
 
-  // Crop & resample mosaic to exact BBox and output grid dimensions
+  // Resample directly in Float32 meters (bilinear) to exact BBox and output grid dimensions
   const n = Math.pow(2, z);
   const mosaicLeftPx = ((west + 180) / 360) * n * TILE_SIZE - x0 * TILE_SIZE;
   const mosaicRightPx = ((east + 180) / 360) * n * TILE_SIZE - x0 * TILE_SIZE;
@@ -270,44 +294,81 @@ export async function fetchDemGrid(options: {
   const cropW = Math.max(1, mosaicRightPx - mosaicLeftPx);
   const cropH = Math.max(1, mosaicBottomPx - mosaicTopPx);
 
-  const outCanvas = document.createElement('canvas');
-  outCanvas.width = est.gridWidth;
-  outCanvas.height = est.gridHeight;
-  const octx = outCanvas.getContext('2d', { willReadFrequently: true })!;
-  // Use nearest-neighbor (imageSmoothingEnabled = false) so Terrarium RGB channels aren't blended into corrupted elevations!
-  octx.imageSmoothingEnabled = false;
-  octx.drawImage(
-    mosaic,
-    mosaicLeftPx,
-    mosaicTopPx,
-    cropW,
-    cropH,
-    0,
-    0,
-    est.gridWidth,
-    est.gridHeight
-  );
-
-  const rgba = octx.getImageData(0, 0, est.gridWidth, est.gridHeight).data;
-  const mask = buildPolygonMask(geometry, bbox, est.gridWidth, est.gridHeight);
-  const totalPx = est.gridWidth * est.gridHeight;
+  const w = est.gridWidth;
+  const h = est.gridHeight;
+  const mask = buildPolygonMask(geometry, bbox, w, h);
+  const totalPx = w * h;
   const elevations = new Float32Array(totalPx);
 
   let minElev = Infinity;
   let maxElev = -Infinity;
 
-  for (let i = 0; i < totalPx; i++) {
-    if (mask[i] === 0) {
-      elevations[i] = NaN;
-      continue;
+  for (let gy = 0; gy < h; gy++) {
+    const sy = mosaicTopPx + ((gy + 0.5) / h) * cropH;
+    const iy = Math.max(0, Math.min(mosaicH - 1, Math.floor(sy)));
+    const iy1 = Math.min(mosaicH - 1, iy + 1);
+    const fy = Math.max(0, Math.min(1, sy - iy));
+    const dstRow = gy * w;
+
+    for (let gx = 0; gx < w; gx++) {
+      const idx = dstRow + gx;
+      if (mask[idx] === 0) {
+        elevations[idx] = NaN;
+        continue;
+      }
+      const sx = mosaicLeftPx + ((gx + 0.5) / w) * cropW;
+      const ix = Math.max(0, Math.min(mosaicW - 1, Math.floor(sx)));
+      const ix1 = Math.min(mosaicW - 1, ix + 1);
+      const fx = Math.max(0, Math.min(1, sx - ix));
+
+      const v00 = mosaicMeters[iy * mosaicW + ix];
+      const v10 = mosaicMeters[iy * mosaicW + ix1];
+      const v01 = mosaicMeters[iy1 * mosaicW + ix];
+      const v11 = mosaicMeters[iy1 * mosaicW + ix1];
+
+      let val: number;
+      if (!Number.isNaN(v00) && !Number.isNaN(v10) && !Number.isNaN(v01) && !Number.isNaN(v11)) {
+        const top = v00 + (v10 - v00) * fx;
+        const bot = v01 + (v11 - v01) * fx;
+        val = top + (bot - top) * fy;
+      } else {
+        // Fallback to nearest valid corner
+        val = !Number.isNaN(v00) ? v00 : !Number.isNaN(v10) ? v10 : !Number.isNaN(v01) ? v01 : v11;
+      }
+      elevations[idx] = val;
     }
-    const r = rgba[i * 4];
-    const g = rgba[i * 4 + 1];
-    const b = rgba[i * 4 + 2];
-    const elevMeters = r * 256 + g + b / 256 - 32768;
-    elevations[i] = elevMeters;
-    if (elevMeters < minElev) minElev = elevMeters;
-    if (elevMeters > maxElev) maxElev = elevMeters;
+  }
+
+  // Fast single-pixel radar pit/spike filter
+  for (let y = 1; y < h - 1; y++) {
+    const row = y * w;
+    for (let x = 1; x < w - 1; x++) {
+      const idx = row + x;
+      const v = elevations[idx];
+      if (Number.isNaN(v)) continue;
+      const n1 = elevations[idx - 1];
+      const n2 = elevations[idx + 1];
+      const n3 = elevations[idx - w];
+      const n4 = elevations[idx + w];
+      let nMin = Infinity;
+      let nMax = -Infinity;
+      let nSum = 0;
+      let nCnt = 0;
+      if (!Number.isNaN(n1)) { nMin = Math.min(nMin, n1); nMax = Math.max(nMax, n1); nSum += n1; nCnt++; }
+      if (!Number.isNaN(n2)) { nMin = Math.min(nMin, n2); nMax = Math.max(nMax, n2); nSum += n2; nCnt++; }
+      if (!Number.isNaN(n3)) { nMin = Math.min(nMin, n3); nMax = Math.max(nMax, n3); nSum += n3; nCnt++; }
+      if (!Number.isNaN(n4)) { nMin = Math.min(nMin, n4); nMax = Math.max(nMax, n4); nSum += n4; nCnt++; }
+      if (nCnt >= 3 && (v < nMin - 250 || v > nMax + 400)) {
+        elevations[idx] = nSum / nCnt;
+      }
+    }
+  }
+
+  for (let i = 0; i < totalPx; i++) {
+    const v = elevations[i];
+    if (Number.isNaN(v)) continue;
+    if (v < minElev) minElev = v;
+    if (v > maxElev) maxElev = v;
   }
 
   if (!Number.isFinite(minElev)) {

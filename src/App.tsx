@@ -5,6 +5,7 @@ import { clearAllCache, getStorageStats } from './lib/storage';
 import { Header } from './components/Header';
 import { StorageModal } from './components/StorageModal';
 import { TerrainStudio } from './components/modes/TerrainStudio';
+import { DataMapStudio } from './components/modes/DataMapStudio';
 import { GeoTopologyLab } from './components/modes/GeoTopologyLab';
 import { UrbanPosters } from './components/modes/UrbanPosters';
 
@@ -47,6 +48,7 @@ export default function App() {
           onCacheUpdated={() => void refreshStorage()}
         />
       )}
+      {mode === 'datamap' && <DataMapStudio />}
       {mode === 'topology' && <GeoTopologyLab />}
       {mode === 'urban' && (
         <UrbanPosters onCacheUpdated={() => void refreshStorage()} />

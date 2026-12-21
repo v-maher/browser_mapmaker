@@ -1,6 +1,6 @@
 import type { Feature, Polygon, MultiPolygon } from 'geojson';
 
-export type StudioMode = 'terrain' | 'topology' | 'urban';
+export type StudioMode = 'terrain' | 'topology' | 'urban' | 'datamap';
 
 export type BBox = [number, number, number, number]; // [west, south, east, north]
 
@@ -15,6 +15,7 @@ export interface SelectedArea {
   name: string;
   kind: 'country' | 'us-state' | 'custom-bbox' | 'search';
   bbox: BBox;
+  center?: [number, number]; // [lon, lat] true place center (avoids offshore island bbox shifts like SF Farallons)
   geometry?: Feature<Polygon | MultiPolygon>;
   cities?: CityMarker[];
 }

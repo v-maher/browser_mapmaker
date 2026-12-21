@@ -35,7 +35,7 @@ export function StorageModal({ open, stats, onClose, onClear }: StorageModalProp
 
         <div className="p-5 space-y-4 text-xs text-slate-300">
           <p className="text-slate-400 leading-relaxed">
-            MapNerd runs <strong className="text-slate-200">100% client-side</strong>. Raw elevation tiles
+            MapInASnap runs <strong className="text-slate-200">100% client-side</strong>. Raw elevation tiles
             and OpenStreetMap slices are never saved to your Downloads folder—they stay inside your
             browser&apos;s sandboxed storage so revisiting a region is instant.
           </p>
@@ -70,7 +70,7 @@ export function StorageModal({ open, stats, onClose, onClear }: StorageModalProp
               <span className="font-mono font-semibold text-slate-100">{stats?.osmCount ?? 0} areas</span>
             </div>
             <div className="flex items-center justify-between">
-              <span className="text-slate-400">MapNerd Cache Size</span>
+              <span className="text-slate-400">MapInASnap Cache Size</span>
               <span className="font-mono font-semibold text-sky-300">
                 {formatBytes(stats?.approxCacheBytes ?? 0)}
               </span>

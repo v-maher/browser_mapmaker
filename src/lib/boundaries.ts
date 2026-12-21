@@ -230,11 +230,31 @@ export async function searchPlaceNominatim(query: string): Promise<SelectedArea[
   if (!res.ok) throw new Error(`Search failed (${res.status})`);
   const items = (await res.json()) as NominatimResult[];
   return items.map((item) => {
-    const [south, north, west, east] = item.boundingbox.map(Number);
+    let [south, north, west, east] = item.boundingbox.map(Number);
     const hasPoly =
       item.geojson &&
       (item.geojson.type === 'Polygon' || item.geojson.type === 'MultiPolygon');
+
+    // If Nominatim returns a point / mountain peak with a tiny bbox (<0.05°),
+    // pad into a crisp 20 km x 20 km topographic square around the summit!
+    if (!hasPoly || east - west < 0.05 || north - south < 0.05) {
+      const cLat = Number(item.lat);
+      const cLon = Number(item.lon);
+      if (Number.isFinite(cLat) && Number.isFinite(cLon)) {
+        const halfKm = 10; // 20 km x 20 km box
+        const dLat = halfKm / 111.32;
+        const cosLat = Math.max(0.15, Math.cos((cLat * Math.PI) / 180));
+        const dLon = halfKm / (111.32 * cosLat);
+        west = cLon - dLon;
+        east = cLon + dLon;
+        south = cLat - dLat;
+        north = cLat + dLat;
+      }
+    }
+
     const shortName = item.display_name.split(',')[0].trim();
+    const cLon = Number(item.lon);
+    const cLat = Number(item.lat);
     return {
       id: `nominatim-${item.place_id}`,
       name: shortName,
@@ -245,7 +265,8 @@ export async function searchPlaceNominatim(query: string): Promise<SelectedArea[
         Math.min(180, east),
         Math.min(85, north),
       ],
-      geometry: hasPoly
+      center: Number.isFinite(cLon) && Number.isFinite(cLat) ? [cLon, cLat] : undefined,
+      geometry: hasPoly && east - west >= 0.05
         ? {
             type: 'Feature',
             properties: { name: shortName },
