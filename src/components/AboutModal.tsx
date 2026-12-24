@@ -12,7 +12,7 @@ const DATA_SOURCES = [
     title: 'Terrain & Elevation (Terrain Studio)',
     source: 'AWS Open Data — Mapzen Terrarium Tiles',
     details:
-      'Streams 256×256 RGB-encoded elevation tiles (derived from USGS 3DEP 10m in the US, SRTM 30m globally, and ETOPO1 bathymetry). Decoded 1:1 into Float32 meters in your browser with automatic z13 (~15 m/px) peak & valley refinement.',
+      'Streams 256×256 RGB-encoded elevation tiles (derived from USGS 3DEP 10m in the US, SRTM 30m globally, and ETOPO1 bathymetry). Decoded 1:1 into Float32 meters with pre-resample seam despiking, 2-stage z12→z13 multi-cluster peak & valley refinement, and OpenFreeMap vector water-masking for crisp coastlines across oceans, harbors, and Great Lakes.',
   },
   {
     icon: MapIcon,

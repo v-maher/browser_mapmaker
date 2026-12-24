@@ -27,7 +27,7 @@ The define region map box says that an api is needed for the base map
 some things like mountains give non polygon results that are nothing
 
 
-122226
+122226 (done)
 
 Add and about section that details where the data comes for to create all the maps
 
