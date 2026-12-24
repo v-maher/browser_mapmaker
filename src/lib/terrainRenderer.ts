@@ -5,6 +5,7 @@ import { COLOR_PALETTES, getPaletteLUT } from './colormaps';
 
 export type TerrainStyle = 'hypsometric' | 'ridgeline' | 'contours';
 export type ElevationUnit = 'ft' | 'm';
+export type LegendStyle = 'round' | 'percentiles';
 
 export interface TerrainRenderOptions {
   style: TerrainStyle;
@@ -23,6 +24,7 @@ export interface TerrainRenderOptions {
   showLowestPoint?: boolean;
   labelSize?: number; // base font px (default 11)
   showLegend: boolean;
+  legendStyle?: LegendStyle;
   showTitle: boolean;
   title: string;
   subtitle: string;
@@ -113,12 +115,24 @@ function computeHillshade(
   return out;
 }
 
+function isWaterAt(dem: DemGrid, idx: number, fallbackOcean: boolean): boolean {
+  if (dem.waterMask && dem.waterMask[idx] === 1) return true;
+  if (fallbackOcean) {
+    const v = dem.elevations[idx];
+    if (!Number.isNaN(v) && v <= 0) return true;
+  }
+  return false;
+}
+
 /**
  * Detect 12-nautical-mile maritime polygons (e.g. Aruba, Malta) where >55% of the
- * polygon is open ocean, and crop tightly to the actual land coastline with 8% margin.
+ * polygon is water, and crop tightly to the actual land coastline with 8% margin.
  */
-function cropMaritimeDemIfNeeded(dem: DemGrid): { dem: DemGrid; isMaritime: boolean } {
-  const { width, height, elevations, mask, bbox } = dem;
+function cropMaritimeDemIfNeeded(
+  dem: DemGrid,
+  fallbackOcean: boolean
+): { dem: DemGrid; isMaritime: boolean } {
+  const { width, height, elevations, mask, waterMask, bbox } = dem;
   let validCount = 0;
   let landCount = 0;
   let minX = width;
@@ -129,10 +143,11 @@ function cropMaritimeDemIfNeeded(dem: DemGrid): { dem: DemGrid; isMaritime: bool
   for (let y = 0; y < height; y++) {
     const rowOff = y * width;
     for (let x = 0; x < width; x++) {
-      const v = elevations[rowOff + x];
+      const idx = rowOff + x;
+      const v = elevations[idx];
       if (Number.isNaN(v)) continue;
       validCount++;
-      if (v > 0) {
+      if (!isWaterAt(dem, idx, fallbackOcean)) {
         landCount++;
         if (x < minX) minX = x;
         if (x > maxX) maxX = x;
@@ -142,7 +157,7 @@ function cropMaritimeDemIfNeeded(dem: DemGrid): { dem: DemGrid; isMaritime: bool
     }
   }
 
-  // Trigger only when polygon is mostly ocean (>55% water) and has meaningful land
+  // Trigger only when polygon is mostly water (>55% water) and has meaningful land
   if (validCount === 0 || landCount < 40 || landCount / validCount >= 0.45) {
     return { dem, isMaritime: false };
   }
@@ -161,6 +176,7 @@ function cropMaritimeDemIfNeeded(dem: DemGrid): { dem: DemGrid; isMaritime: bool
 
   const newElev = new Float32Array(cw * ch);
   const newMask = new Uint8Array(cw * ch);
+  const newWater = waterMask ? new Uint8Array(cw * ch) : undefined;
   let newMin = Infinity;
   let newMax = -Infinity;
 
@@ -168,10 +184,12 @@ function cropMaritimeDemIfNeeded(dem: DemGrid): { dem: DemGrid; isMaritime: bool
     const srcOff = (cy0 + y) * width + cx0;
     const dstOff = y * cw;
     for (let x = 0; x < cw; x++) {
-      const v = elevations[srcOff + x];
+      const sIdx = srcOff + x;
+      const v = elevations[sIdx];
       newElev[dstOff + x] = v;
-      newMask[dstOff + x] = mask[srcOff + x];
-      if (!Number.isNaN(v) && v > 0) {
+      newMask[dstOff + x] = mask[sIdx];
+      if (newWater && waterMask) newWater[dstOff + x] = waterMask[sIdx];
+      if (!Number.isNaN(v) && !isWaterAt(dem, sIdx, fallbackOcean)) {
         if (v < newMin) newMin = v;
         if (v > newMax) newMax = v;
       }
@@ -193,10 +211,13 @@ function cropMaritimeDemIfNeeded(dem: DemGrid): { dem: DemGrid; isMaritime: bool
       height: ch,
       elevations: newElev,
       mask: newMask,
+      waterMask: newWater,
       bbox: newBBox,
       minElev: Number.isFinite(newMin) ? newMin : 0,
       maxElev: Number.isFinite(newMax) ? newMax : 100,
       zoom: dem.zoom,
+      exactHigh: dem.exactHigh,
+      exactLow: dem.exactLow,
     },
   };
 }
@@ -231,17 +252,21 @@ export function renderTerrainToCanvas(
   scaleFactor = 1
 ): void {
   const isTransparent = opts.bgColor === 'transparent';
-  const effectiveMaskOcean = Boolean(opts.maskOcean && demHasOcean(rawDem));
-  const { dem, isMaritime } = effectiveMaskOcean
-    ? cropMaritimeDemIfNeeded(rawDem)
+  const hasOceanBathymetry = demHasOcean(rawDem);
+  const hasVectorWater = Boolean(rawDem.waterMask);
+  const effectiveMaskWater = Boolean(opts.maskOcean && (hasVectorWater || hasOceanBathymetry));
+  const { dem, isMaritime } = effectiveMaskWater
+    ? cropMaritimeDemIfNeeded(rawDem, hasOceanBathymetry)
     : { dem: rawDem, isMaritime: false };
 
   const s = Math.max(1, scaleFactor);
   const rawMapW = targetSize ? targetSize.width : Math.round(dem.width * s);
   const uiScale = Math.max(s, rawMapW / 720);
 
-  const padTop = Math.round((opts.showTitle ? 64 : 24) * uiScale);
-  const padBottom = Math.round((opts.showLegend ? 72 : 24) * uiScale);
+  const ridgeExtraTop = opts.style === 'ridgeline' ? Math.round(28 * uiScale) : 0;
+  const padTop = Math.round((opts.showTitle ? 64 : 24) * uiScale) + ridgeExtraTop;
+  const legendExtra = opts.showLegend && opts.legendStyle === 'percentiles' ? Math.round(22 * uiScale) : 0;
+  const padBottom = Math.round((opts.showLegend ? 72 : 24) * uiScale) + legendExtra;
   const padSide = Math.round(28 * uiScale);
 
   const mapW = targetSize ? targetSize.width - padSide * 2 : Math.round(dem.width * s);
@@ -258,37 +283,40 @@ export function renderTerrainToCanvas(
     ctx.fillRect(0, 0, canvas.width, canvas.height);
   }
 
-  // Compute effective land elevation range only when ocean bathymetry is actually present
-  const renderOpts: TerrainRenderOptions = { ...opts, maskOcean: effectiveMaskOcean };
+  // Compute effective land elevation range when masking water bodies (oceans, harbors, lakes)
+  const renderOpts: TerrainRenderOptions = { ...opts, maskOcean: effectiveMaskWater };
   let vmin = renderOpts.vmin ?? dem.minElev;
   let vmax = renderOpts.vmax ?? dem.maxElev;
-  if (effectiveMaskOcean && renderOpts.vmin === undefined) {
-    let landMin = Infinity;
-    let landMax = -Infinity;
-    for (let i = 0; i < dem.elevations.length; i++) {
-      const v = dem.elevations[i];
-      if (!Number.isNaN(v) && v > 0) {
-        if (v < landMin) landMin = v;
-        if (v > landMax) landMax = v;
+  if (effectiveMaskWater && renderOpts.vmin === undefined) {
+    // Only recompute landMin from grid when ocean bathymetry is present (preserves z12/z13 exactLow for inland states like Ohio/AZ)
+    if (hasOceanBathymetry) {
+      let landMin = Infinity;
+      let landMax = -Infinity;
+      for (let i = 0; i < dem.elevations.length; i++) {
+        const v = dem.elevations[i];
+        if (!Number.isNaN(v) && !isWaterAt(dem, i, true)) {
+          if (v < landMin) landMin = v;
+          if (v > landMax) landMax = v;
+        }
       }
-    }
-    if (Number.isFinite(landMin)) {
-      vmin = landMin;
-      vmax = Math.max(landMin + 1, landMax);
+      if (Number.isFinite(landMin)) {
+        vmin = landMin;
+        vmax = Math.max(landMin + 1, landMax, dem.exactHigh?.elevMeters ?? -Infinity);
+      }
     }
   }
   const span = Math.max(1, vmax - vmin);
 
   if (renderOpts.style === 'hypsometric') {
-    renderHypsometricLayer(ctx, dem, renderOpts, padSide, padTop, mapW, mapH, vmin, span);
+    renderHypsometricLayer(ctx, dem, renderOpts, padSide, padTop, mapW, mapH, vmin, span, hasOceanBathymetry);
   } else if (renderOpts.style === 'ridgeline') {
-    renderRidgelineLayer(ctx, dem, renderOpts, padSide, padTop, mapW, mapH, vmin, span, uiScale);
+    renderRidgelineLayer(ctx, dem, renderOpts, padSide, padTop, mapW, mapH, vmin, span, uiScale, hasOceanBathymetry);
   } else if (renderOpts.style === 'contours') {
-    renderContoursLayer(ctx, dem, renderOpts, padSide, padTop, mapW, mapH, vmin, vmax, uiScale);
+    renderContoursLayer(ctx, dem, renderOpts, padSide, padTop, mapW, mapH, vmin, vmax, uiScale, hasOceanBathymetry);
   }
 
   // Draw crisp GeoJSON boundary border (suppressed in ridgeline mode and maritime-cropped islands;
-  // when Mask Ocean is active, offshore maritime segments are clipped so only land borders draw)
+  // when Mask Water is active, offshore/lake water segments are clipped so only land borders draw)
   if (renderOpts.showBorder && renderOpts.geometry && renderOpts.style !== 'ridgeline' && !isMaritime) {
     drawBoundaryOverlay(
       ctx,
@@ -300,7 +328,8 @@ export function renderTerrainToCanvas(
       mapH,
       renderOpts.bgColor,
       uiScale,
-      effectiveMaskOcean
+      effectiveMaskWater,
+      hasOceanBathymetry
     );
   }
 
@@ -333,7 +362,7 @@ export function renderTerrainToCanvas(
 
   // Draw Elevation Colorbar Legend
   if (renderOpts.showLegend) {
-    drawLegend(ctx, renderOpts, vmin, vmax, canvas.width, canvas.height - Math.round(40 * uiScale), uiScale);
+    drawLegend(ctx, dem, renderOpts, vmin, vmax, canvas.width, canvas.height - Math.round(42 * uiScale), uiScale);
   }
 }
 
@@ -346,7 +375,8 @@ function renderHypsometricLayer(
   drawW: number,
   drawH: number,
   vmin: number,
-  span: number
+  span: number,
+  fallbackOcean = false
 ) {
   const { width, height, elevations } = dem;
   const lut = getPaletteLUT(opts.paletteId, opts.steppedBands > 0 ? opts.steppedBands : undefined);
@@ -365,7 +395,7 @@ function renderHypsometricLayer(
   for (let i = 0; i < total; i++) {
     const elev = elevations[i];
     const p = i * 4;
-    if (Number.isNaN(elev) || (opts.maskOcean && !opts.floodEnabled && elev <= 0)) {
+    if (Number.isNaN(elev) || (opts.maskOcean && !opts.floodEnabled && isWaterAt(dem, i, fallbackOcean))) {
       data[p + 3] = 0;
       continue;
     }
@@ -416,15 +446,15 @@ function renderRidgelineLayer(
   drawH: number,
   vmin: number,
   span: number,
-  scaleFactor = 1
+  scaleFactor = 1,
+  fallbackOcean = false
 ) {
   const { width, height, elevations } = dem;
   const numLines = Math.max(20, Math.min(120, opts.ridgeLines));
   const lut = getPaletteLUT(opts.paletteId);
   const isLightBg = isColorLight(opts.bgColor);
-  const ampPx = (drawH / numLines) * 3.6 * opts.ridgeAmp;
-  const topHeadroom = Math.min(drawH * 0.16, ampPx * 0.85);
-  const usableH = Math.max(20, drawH - topHeadroom);
+  // Calibrated amplitude keeps southern plateaus from swallowing northern basins (like Page, AZ)
+  const ampPx = (drawH / numLines) * 2.4 * opts.ridgeAmp;
 
   ctx.save();
   ctx.lineWidth = 1.35 * scaleFactor;
@@ -433,7 +463,8 @@ function renderRidgelineLayer(
   for (let l = 0; l < numLines; l++) {
     const t = l / (numLines - 1);
     const srcY = Math.min(height - 1, Math.floor(t * (height - 1)));
-    const baseY = oy + topHeadroom + t * usableH;
+    // Keep 1:1 geographic latitude alignment with city markers (no internal top squash!)
+    const baseY = oy + t * drawH;
 
     // Sample horizontally
     const stepX = Math.max(1, Math.floor(width / 220));
@@ -483,8 +514,9 @@ function renderRidgelineLayer(
     };
 
     for (let x = 0; x < width; x += stepX) {
-      const elev = elevations[srcY * width + x];
-      if (Number.isNaN(elev) || (opts.maskOcean && elev <= 0)) {
+      const pIdx = srcY * width + x;
+      const elev = elevations[pIdx];
+      if (Number.isNaN(elev) || (opts.maskOcean && isWaterAt(dem, pIdx, fallbackOcean))) {
         if (inSegment) {
           flushSegment();
           inSegment = false;
@@ -512,7 +544,8 @@ function renderContoursLayer(
   drawH: number,
   vmin: number,
   vmax: number,
-  scaleFactor = 1
+  scaleFactor = 1,
+  fallbackOcean = false
 ) {
   const { width, height, elevations } = dem;
   // Downsample slightly for smooth fast marching-squares if very large
@@ -526,8 +559,9 @@ function renderContoursLayer(
     const sy = Math.min(height - 1, Math.floor((y / ch) * height));
     for (let x = 0; x < cw; x++) {
       const sx = Math.min(width - 1, Math.floor((x / cw) * width));
-      const v = elevations[sy * width + sx];
-      grid[y * cw + x] = Number.isNaN(v) || (opts.maskOcean && v <= 0) ? vmin - 1000 : v;
+      const pIdx = sy * width + sx;
+      const v = elevations[pIdx];
+      grid[y * cw + x] = Number.isNaN(v) || (opts.maskOcean && isWaterAt(dem, pIdx, fallbackOcean)) ? vmin - 1000 : v;
     }
   }
 
@@ -576,7 +610,8 @@ function drawBoundaryOverlay(
   drawH: number,
   bgColor: string,
   scaleFactor = 1,
-  clipToLand = false
+  clipToLand = false,
+  fallbackOcean = false
 ) {
   const [west, south, east, north] = dem.bbox;
   const mercN = latToMercatorY(north);
@@ -591,15 +626,16 @@ function drawBoundaryOverlay(
     if (!clipToLand) return true;
     const gx = Math.round(((lon - west) / spanX) * (dem.width - 1));
     const gy = Math.round(((latToMercatorY(lat) - mercN) / mercSpanY) * (dem.height - 1));
-    // Check 3x3 neighborhood on DEM so coastal land borders stay crisp while offshore maritime lines drop
+    // Check 3x3 neighborhood on DEM so land borders stay crisp while Lake Erie / NY Harbor / offshore lines drop
     for (let dy = -1; dy <= 1; dy++) {
       const py = gy + dy;
       if (py < 0 || py >= dem.height) continue;
       for (let dx = -1; dx <= 1; dx++) {
         const px = gx + dx;
         if (px < 0 || px >= dem.width) continue;
-        const v = dem.elevations[py * dem.width + px];
-        if (!Number.isNaN(v) && v > 0) return true;
+        const idx = py * dem.width + px;
+        const v = dem.elevations[idx];
+        if (!Number.isNaN(v) && !isWaterAt(dem, idx, fallbackOcean)) return true;
       }
     }
     return false;
@@ -716,9 +752,10 @@ function drawExtremaOverlay(
   for (let y = 0; y < height; y++) {
     const rowOff = y * width;
     for (let x = 0; x < width; x++) {
-      const v = elevations[rowOff + x];
+      const idx = rowOff + x;
+      const v = elevations[idx];
       if (Number.isNaN(v)) continue;
-      if (opts.maskOcean && v <= 0) continue;
+      if (opts.maskOcean && (dem.waterMask?.[idx] === 1 || v <= 0)) continue;
       if (v > maxVal) {
         maxVal = v;
         maxX = x;
@@ -781,6 +818,35 @@ function drawExtremaOverlay(
     ctx.restore();
   };
 
+  // If high-resolution z13 refined extrema are available (and valid for current ocean-mask setting), use them!
+  const [west, south, east, north] = dem.bbox;
+  const mercN = latToMercatorY(north);
+  const mercS = latToMercatorY(south);
+  const mercSpanY = Math.max(1e-9, mercS - mercN);
+  const spanX = Math.max(1e-9, east - west);
+
+  const lonLatToGrid = (lon: number, lat: number): [number, number] => [
+    ((lon - west) / spanX) * Math.max(1, width - 1),
+    ((latToMercatorY(lat) - mercN) / mercSpanY) * Math.max(1, height - 1),
+  ];
+
+  if (dem.exactHigh && (!opts.maskOcean || dem.exactHigh.elevMeters > 0)) {
+    const [gx, gy] = lonLatToGrid(dem.exactHigh.lon, dem.exactHigh.lat);
+    if (gx >= 0 && gx <= width && gy >= 0 && gy <= height) {
+      maxVal = dem.exactHigh.elevMeters;
+      maxX = gx;
+      maxY = gy;
+    }
+  }
+  if (dem.exactLow && (!opts.maskOcean || dem.exactLow.elevMeters > 0)) {
+    const [gx, gy] = lonLatToGrid(dem.exactLow.lon, dem.exactLow.lat);
+    if (gx >= 0 && gx <= width && gy >= 0 && gy <= height) {
+      minVal = dem.exactLow.elevMeters;
+      minX = gx;
+      minY = gy;
+    }
+  }
+
   if (opts.showHighestPoint && Number.isFinite(maxVal)) {
     drawMarker(maxX, maxY, maxVal, true);
   }
@@ -789,8 +855,25 @@ function drawExtremaOverlay(
   }
 }
 
+function niceTickStep(range: number, targetTicks = 5): number {
+  const rough = Math.max(1, range / targetTicks);
+  const mag = Math.pow(10, Math.floor(Math.log10(rough)));
+  const norm = rough / mag;
+  if (norm <= 1.5) return 1 * mag;
+  if (norm <= 3) return 2 * mag;
+  if (norm <= 7) return 5 * mag;
+  return 10 * mag;
+}
+
+function formatElevCompact(val: number): string {
+  const rounded = Math.round(val);
+  if (Math.abs(rounded) >= 10000 && rounded % 1000 === 0) return `${rounded / 1000}k`;
+  return rounded.toLocaleString();
+}
+
 function drawLegend(
   ctx: CanvasRenderingContext2D,
+  dem: DemGrid,
   opts: TerrainRenderOptions,
   vmin: number,
   vmax: number,
@@ -798,36 +881,162 @@ function drawLegend(
   y: number,
   scaleFactor = 1
 ) {
-  const barW = Math.min(Math.round(340 * scaleFactor), canvasW - Math.round(80 * scaleFactor));
+  const barW = Math.min(Math.round(420 * scaleFactor), canvasW - Math.round(90 * scaleFactor));
   const barH = Math.round(12 * scaleFactor);
   const x0 = (canvasW - barW) / 2;
   const lut = getPaletteLUT(opts.paletteId, opts.steppedBands > 0 ? opts.steppedBands : undefined);
   const isLightBg = isColorLight(opts.bgColor);
+  const textColor = isLightBg ? '#334155' : '#cbd5e1';
+  const mutedColor = isLightBg ? 'rgba(15,23,42,0.45)' : 'rgba(203,213,225,0.45)';
+  const legendMode: LegendStyle = opts.legendStyle ?? 'round';
 
+  const mult = opts.unit === 'ft' ? 3.28084 : 1;
+  const unitLabel = opts.unit === 'ft' ? 'ft' : 'm';
+  const span = Math.max(1, vmax - vmin);
+
+  // Mode 2: Mini Elevation Histogram silhouette right above the colorbar
+  if (legendMode === 'percentiles') {
+    const bins = 64;
+    const hist = new Uint32Array(bins);
+    const samples: number[] = [];
+    const stride = Math.max(1, Math.floor(dem.elevations.length / 20000));
+    for (let i = 0; i < dem.elevations.length; i += stride) {
+      const v = dem.elevations[i];
+      if (Number.isNaN(v)) continue;
+      if (opts.maskOcean && (dem.waterMask?.[i] === 1 || v <= 0)) continue;
+      samples.push(v);
+      const b = Math.max(0, Math.min(bins - 1, Math.floor(((v - vmin) / span) * bins)));
+      hist[b]++;
+    }
+
+    let maxBinCount = 1;
+    for (let b = 0; b < bins; b++) {
+      if (hist[b] > maxBinCount) maxBinCount = hist[b];
+    }
+
+    const histH = Math.round(22 * scaleFactor);
+    const binW = barW / bins;
+    ctx.save();
+    for (let b = 0; b < bins; b++) {
+      const h = (hist[b] / maxBinCount) * histH;
+      if (h < 0.5) continue;
+      const lIdx = Math.round((b / (bins - 1)) * 255) * 3;
+      ctx.fillStyle = `rgba(${lut[lIdx]}, ${lut[lIdx + 1]}, ${lut[lIdx + 2]}, 0.65)`;
+      ctx.fillRect(x0 + b * binW, y - 2 * scaleFactor - h, Math.ceil(binW), h);
+    }
+    ctx.restore();
+
+    // Draw gradient bar
+    for (let i = 0; i < barW; i++) {
+      const idx = Math.round((i / (barW - 1)) * 255) * 3;
+      ctx.fillStyle = `rgb(${lut[idx]}, ${lut[idx + 1]}, ${lut[idx + 2]})`;
+      ctx.fillRect(x0 + i, y, 1.5, barH);
+    }
+    ctx.strokeStyle = isLightBg ? 'rgba(15,23,42,0.35)' : 'rgba(248,250,252,0.28)';
+    ctx.lineWidth = scaleFactor;
+    ctx.strokeRect(x0, y, barW, barH);
+
+    // Compute exact P10, P50 (Median), P90 land-area percentiles
+    samples.sort((a, b) => a - b);
+    const pctAt = (p: number) =>
+      samples.length > 0 ? samples[Math.min(samples.length - 1, Math.floor(p * samples.length))] : vmin + p * span;
+
+    const markers = [
+      { tag: '10%', val: pctAt(0.1) },
+      { tag: '50%', val: pctAt(0.5) },
+      { tag: '90%', val: pctAt(0.9) },
+    ];
+
+    ctx.save();
+    ctx.font = `500 ${Math.round(9.5 * scaleFactor)}px "JetBrains Mono", monospace`;
+    ctx.textBaseline = 'top';
+
+    // Endpoints (Min / Max)
+    ctx.fillStyle = mutedColor;
+    ctx.textAlign = 'left';
+    ctx.fillText(`${formatElevCompact(vmin * mult)}`, x0, y + barH + Math.round(5 * scaleFactor));
+    ctx.textAlign = 'right';
+    ctx.fillText(`${formatElevCompact(vmax * mult)} ${unitLabel}`, x0 + barW, y + barH + Math.round(5 * scaleFactor));
+
+    // P10 / P50 / P90 vertical ticks + labels with smart collision spacing
+    let lastLabelRight = x0 + Math.round(42 * scaleFactor);
+    const maxLabelRight = x0 + barW - Math.round(52 * scaleFactor);
+
+    for (const m of markers) {
+      const t = Math.max(0, Math.min(1, (m.val - vmin) / span));
+      const mx = x0 + t * barW;
+
+      // Crisp tick line across bar + histogram
+      ctx.strokeStyle = isLightBg ? 'rgba(15,23,42,0.85)' : 'rgba(255,255,255,0.85)';
+      ctx.lineWidth = 1.2 * scaleFactor;
+      ctx.beginPath();
+      ctx.moveTo(mx, y - Math.round(4 * scaleFactor));
+      ctx.lineTo(mx, y + barH + Math.round(4 * scaleFactor));
+      ctx.stroke();
+
+      const lbl = `${m.tag}:${formatElevCompact(m.val * mult)}`;
+      const tw = ctx.measureText(lbl).width;
+      const leftEdge = mx - tw / 2;
+      const rightEdge = mx + tw / 2;
+      if (leftEdge > lastLabelRight + 6 * scaleFactor && rightEdge < maxLabelRight) {
+        ctx.fillStyle = textColor;
+        ctx.textAlign = 'center';
+        ctx.fillText(lbl, mx, y + barH + Math.round(5 * scaleFactor));
+        lastLabelRight = rightEdge;
+      }
+    }
+    ctx.restore();
+    return;
+  }
+
+  // Mode 1: Classic Atlas / USGS Nice Round Elevation Ticks
   for (let i = 0; i < barW; i++) {
     const idx = Math.round((i / (barW - 1)) * 255) * 3;
     ctx.fillStyle = `rgb(${lut[idx]}, ${lut[idx + 1]}, ${lut[idx + 2]})`;
     ctx.fillRect(x0 + i, y, 1.5, barH);
   }
-  ctx.strokeStyle = isLightBg ? 'rgba(15,23,42,0.35)' : 'rgba(248,250,252,0.25)';
+  ctx.strokeStyle = isLightBg ? 'rgba(15,23,42,0.35)' : 'rgba(248,250,252,0.28)';
   ctx.lineWidth = scaleFactor;
   ctx.strokeRect(x0, y, barW, barH);
 
-  const mult = opts.unit === 'ft' ? 3.28084 : 1;
-  const unitLabel = opts.unit === 'ft' ? 'ft' : 'm';
-  const lowVal = Math.round(vmin * mult).toLocaleString();
-  const midVal = Math.round(((vmin + vmax) / 2) * mult).toLocaleString();
-  const highVal = Math.round(vmax * mult).toLocaleString();
+  const minU = vmin * mult;
+  const maxU = vmax * mult;
+  const step = niceTickStep(maxU - minU, 5);
+  const firstTick = Math.ceil(minU / step) * step;
 
-  ctx.fillStyle = isLightBg ? '#334155' : '#cbd5e1';
-  ctx.font = `500 ${Math.round(10 * scaleFactor)}px "JetBrains Mono", monospace`;
+  ctx.save();
+  ctx.font = `500 ${Math.round(9.5 * scaleFactor)}px "JetBrains Mono", monospace`;
   ctx.textBaseline = 'top';
+  ctx.fillStyle = textColor;
+
+  // Draw nice round interior ticks
+  let lastRight = -Infinity;
+  for (let val = firstTick; val <= maxU; val += step) {
+    const t = (val - minU) / Math.max(1e-6, maxU - minU);
+    if (t < 0.04 || t > 0.96) continue;
+    const tx = x0 + t * barW;
+
+    ctx.strokeStyle = isLightBg ? 'rgba(15,23,42,0.65)' : 'rgba(248,250,252,0.65)';
+    ctx.lineWidth = 1.1 * scaleFactor;
+    ctx.beginPath();
+    ctx.moveTo(tx, y + barH);
+    ctx.lineTo(tx, y + barH + Math.round(4 * scaleFactor));
+    ctx.stroke();
+
+    const lbl = formatElevCompact(val);
+    const tw = ctx.measureText(lbl).width;
+    if (tx - tw / 2 > lastRight + 8 * scaleFactor) {
+      ctx.textAlign = 'center';
+      ctx.fillText(lbl, tx, y + barH + Math.round(6 * scaleFactor));
+      lastRight = tx + tw / 2;
+    }
+  }
+
+  // Subtle unit tag on right margin
+  ctx.fillStyle = mutedColor;
   ctx.textAlign = 'left';
-  ctx.fillText(`${lowVal} ${unitLabel}`, x0, y + barH + Math.round(5 * scaleFactor));
-  ctx.textAlign = 'center';
-  ctx.fillText(`${midVal} ${unitLabel}`, x0 + barW / 2, y + barH + Math.round(5 * scaleFactor));
-  ctx.textAlign = 'right';
-  ctx.fillText(`${highVal} ${unitLabel}`, x0 + barW, y + barH + Math.round(5 * scaleFactor));
+  ctx.fillText(unitLabel, x0 + barW + Math.round(6 * scaleFactor), y + Math.round(1 * scaleFactor));
+  ctx.restore();
 }
 
 function isColorLight(hex: string): boolean {
@@ -867,11 +1076,11 @@ export function exportTerrainSVG(dem: DemGrid, opts: TerrainRenderOptions): stri
 
   if (opts.style === 'ridgeline') {
     const numLines = Math.max(20, Math.min(110, opts.ridgeLines));
-    const ampPx = (h / numLines) * 3.8 * opts.ridgeAmp;
+    const ampPx = (h / numLines) * 2.4 * opts.ridgeAmp;
     for (let l = 0; l < numLines; l++) {
       const t = l / (numLines - 1);
       const srcY = Math.min(dem.height - 1, Math.floor(t * (dem.height - 1)));
-      const baseY = 60 + t * (h - 90);
+      const baseY = 72 + t * (h - 102);
       const stepX = Math.max(1, Math.floor(dem.width / 220));
       let segPts: Array<{ x: number; y: number; norm: number }> = [];
 

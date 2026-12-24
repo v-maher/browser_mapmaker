@@ -8,7 +8,7 @@ import {
   Zap,
   RefreshCw,
 } from 'lucide-react';
-import type { BBox } from '../../types';
+import type { BBox, SelectedArea } from '../../types';
 import {
   bboxContains,
   clampToCitySlice,
@@ -97,6 +97,78 @@ const THEMES: PosterTheme[] = [
     text: '#ecfdf5',
     subtext: '#6ee7b7',
   },
+  {
+    id: 'terracotta_cream',
+    name: 'Terracotta',
+    bg: '#f5efe6',
+    motorway: '#a84a32',
+    primary: '#c46c4e',
+    secondary: '#9c8574',
+    residential: '#c7b8a9',
+    waterway: '#4c808a',
+    text: '#2d221c',
+    subtext: '#7a6558',
+  },
+  {
+    id: 'nordic_slate',
+    name: 'Nordic Slate',
+    bg: '#161d26',
+    motorway: '#e2e8f0',
+    primary: '#93c5fd',
+    secondary: '#64748b',
+    residential: '#334155',
+    waterway: '#38bdf8',
+    text: '#f1f5f9',
+    subtext: '#94a3b8',
+  },
+  {
+    id: 'sakura_night',
+    name: 'Sakura Night',
+    bg: '#17131d',
+    motorway: '#f4a5b5',
+    primary: '#d47c93',
+    secondary: '#7d6b8a',
+    residential: '#3d3347',
+    waterway: '#6ca0b8',
+    text: '#faf0f2',
+    subtext: '#b89fb0',
+  },
+  {
+    id: 'vintage_atlas',
+    name: 'Vintage Atlas',
+    bg: '#ede5d2',
+    motorway: '#4a3728',
+    primary: '#6e523c',
+    secondary: '#967c63',
+    residential: '#bfa991',
+    waterway: '#5d8285',
+    text: '#2e2117',
+    subtext: '#6e5846',
+  },
+  {
+    id: 'monochrome_noir',
+    name: 'Gallery Noir',
+    bg: '#08080a',
+    motorway: '#ffffff',
+    primary: '#d4d4d8',
+    secondary: '#71717a',
+    residential: '#3f3f46',
+    waterway: '#52525b',
+    text: '#ffffff',
+    subtext: '#a1a1aa',
+  },
+  {
+    id: 'sunset_copper',
+    name: 'Sunset Copper',
+    bg: '#121016',
+    motorway: '#e08e5a',
+    primary: '#c46f45',
+    secondary: '#7d5f58',
+    residential: '#3a2f33',
+    waterway: '#3b8c94',
+    text: '#f7ece4',
+    subtext: '#b39588',
+  },
 ];
 
 type DistanceUnit = 'km' | 'mi';
@@ -114,6 +186,7 @@ function renderUrbanPoster(
   subtitle: string,
   gridDimsLabel: string,
   showCompassOnPoster: boolean,
+  showCenterPin: boolean,
   size: number
 ) {
   const scale = size / 900;
@@ -134,6 +207,10 @@ function renderUrbanPoster(
   const projX = (lon: number) => pad + ((lon - w) / spanX) * mapSize;
   const projY = (lat: number) => pad + ((n - lat) / spanY) * mapSize;
 
+  // Slightly thicker residential strokes for tight neighborhood zoom (< 2 km)
+  const widthKm = Math.abs(n - s) * 111.32;
+  const localBoost = widthKm <= 2.5 ? 1.55 : 1.0;
+
   ctx.save();
   ctx.beginPath();
   ctx.rect(pad, pad, mapSize, mapSize);
@@ -141,9 +218,9 @@ function renderUrbanPoster(
 
   const order: Array<{ kind: UrbanDataset['ways'][number]['kind']; color: string; width: number }> = [
     { kind: 'waterway', color: theme.waterway, width: 3.5 * scale },
-    { kind: 'residential', color: theme.residential, width: 0.9 * scale },
-    { kind: 'secondary', color: theme.secondary, width: 1.5 * scale },
-    { kind: 'primary', color: theme.primary, width: 2.3 * scale },
+    { kind: 'residential', color: theme.residential, width: 0.9 * localBoost * scale },
+    { kind: 'secondary', color: theme.secondary, width: 1.5 * localBoost * scale },
+    { kind: 'primary', color: theme.primary, width: 2.3 * localBoost * scale },
     { kind: 'motorway', color: theme.motorway, width: 3.2 * scale },
   ];
 
@@ -165,6 +242,27 @@ function renderUrbanPoster(
     }
     ctx.stroke();
   }
+
+  // Optional center address pin marker
+  if (showCenterPin) {
+    const cx = pad + mapSize / 2;
+    const cy = pad + mapSize / 2;
+    ctx.beginPath();
+    ctx.arc(cx, cy, 12 * scale, 0, Math.PI * 2);
+    ctx.fillStyle = theme.motorway;
+    ctx.globalAlpha = 0.25;
+    ctx.fill();
+    ctx.globalAlpha = 1;
+
+    ctx.beginPath();
+    ctx.arc(cx, cy, 5 * scale, 0, Math.PI * 2);
+    ctx.fillStyle = theme.motorway;
+    ctx.fill();
+    ctx.strokeStyle = theme.bg;
+    ctx.lineWidth = 2 * scale;
+    ctx.stroke();
+  }
+
   ctx.restore();
 
   ctx.strokeStyle = theme.secondary;
@@ -229,6 +327,7 @@ export function UrbanPosters({ onCacheUpdated }: UrbanPostersProps) {
   const [majorRoadsOnly, setMajorRoadsOnly] = useState(false);
   const [themeId, setThemeId] = useState('midnight_gold');
   const [showCompassOnPoster, setShowCompassOnPoster] = useState(true);
+  const [showCenterPin, setShowCenterPin] = useState(false);
   const [exportSize, setExportSize] = useState<number>(2400);
 
   const [dataset, setDataset] = useState<UrbanDataset | null>(null);
@@ -236,19 +335,20 @@ export function UrbanPosters({ onCacheUpdated }: UrbanPostersProps) {
   const [fromCache, setFromCache] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [query, setQuery] = useState('');
+  const [searchMatches, setSearchMatches] = useState<SelectedArea[]>([]);
 
-  // Keep in-memory larger datasets per city+detail so shrinking a grid (15x15 -> 10x10) is INSTANT!
   const memoryPoolRef = useRef<Array<{ majorOnly: boolean; data: UrbanDataset }>>([]);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const abortRef = useRef<AbortController | null>(null);
 
   const theme = THEMES.find((t) => t.id === themeId) ?? THEMES[0];
 
-  const sliceMiles = Math.max(1, Math.min(25, Math.round(sliceKm / KM_PER_MILE)));
+  const sliceMiles = Math.max(0.25, Math.min(25, Number((sliceKm / KM_PER_MILE).toFixed(2))));
+  const sliceKmRounded = Math.max(0.4, Math.min(40, Number(sliceKm.toFixed(1))));
   const displaySliceLabel =
     distUnit === 'mi'
       ? `${sliceMiles} mi × ${sliceMiles} mi`
-      : `${Math.round(sliceKm)} km × ${Math.round(sliceKm)} km`;
+      : `${sliceKmRounded} km × ${sliceKmRounded} km`;
 
   const loadCity = useCallback(
     async (name: string, lon: number, lat: number, km: number, majorOnly: boolean) => {
@@ -259,7 +359,7 @@ export function UrbanPosters({ onCacheUpdated }: UrbanPostersProps) {
       setActiveCoords({ lon, lat });
       const ns = lat >= 0 ? 'N' : 'S';
       const ew = lon >= 0 ? 'E' : 'W';
-      setSubtitle(`${Math.abs(lat).toFixed(2)}° ${ns}, ${Math.abs(lon).toFixed(2)}° ${ew}`);
+      setSubtitle(`${Math.abs(lat).toFixed(4)}° ${ns}, ${Math.abs(lon).toFixed(4)}° ${ew}`);
       setError(null);
 
       // Instant local crop if we already have a superset grid in memory with compatible detail
@@ -292,11 +392,7 @@ export function UrbanPosters({ onCacheUpdated }: UrbanPostersProps) {
         onCacheUpdated();
       } catch (err) {
         if ((err as Error).name !== 'AbortError') {
-          setError(
-            err instanceof Error
-              ? err.message
-              : 'Overpass query failed — retry or enable "Major roads only"'
-          );
+          setError(err instanceof Error ? err.message : 'Failed to load vector street tiles');
         }
       } finally {
         setLoading(false);
@@ -314,7 +410,6 @@ export function UrbanPosters({ onCacheUpdated }: UrbanPostersProps) {
 
   useEffect(() => {
     if (!dataset || !canvasRef.current) return;
-    // Apply instant client-side filtering when hiding residential streets
     const viewDataset = majorRoadsOnly
       ? { ...dataset, ways: dataset.ways.filter((w) => w.kind !== 'residential') }
       : dataset;
@@ -326,9 +421,19 @@ export function UrbanPosters({ onCacheUpdated }: UrbanPostersProps) {
       subtitle,
       displaySliceLabel,
       showCompassOnPoster,
+      showCenterPin,
       900
     );
-  }, [dataset, majorRoadsOnly, theme, cityName, subtitle, displaySliceLabel, showCompassOnPoster]);
+  }, [
+    dataset,
+    majorRoadsOnly,
+    theme,
+    cityName,
+    subtitle,
+    displaySliceLabel,
+    showCompassOnPoster,
+    showCenterPin,
+  ]);
 
   const handleSearch = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -337,19 +442,36 @@ export function UrbanPosters({ onCacheUpdated }: UrbanPostersProps) {
     setError(null);
     try {
       const res = await searchPlaceNominatim(query.trim());
-      if (res.length > 0) {
-        const top = res[0];
-        const lon = top.center ? top.center[0] : (top.bbox[0] + top.bbox[2]) / 2;
-        const lat = top.center ? top.center[1] : (top.bbox[1] + top.bbox[3]) / 2;
-        await loadCity(top.name, lon, lat, sliceKm, majorRoadsOnly);
+      if (res.length === 0) {
+        setError('Address or city not found');
+        setSearchMatches([]);
+        setLoading(false);
+      } else if (res.length === 1) {
+        await pickSearchMatch(res[0]);
       } else {
-        setError('City not found');
+        setSearchMatches(res);
         setLoading(false);
       }
     } catch {
       setError('Search failed');
       setLoading(false);
     }
+  };
+
+  const pickSearchMatch = async (match: SelectedArea) => {
+    setSearchMatches([]);
+    const lon = match.center ? match.center[0] : (match.bbox[0] + match.bbox[2]) / 2;
+    const lat = match.center ? match.center[1] : (match.bbox[1] + match.bbox[3]) / 2;
+    // Detect street address / point landmark (no large polygon) -> auto-zoom to 0.75 mi neighborhood + center pin!
+    const isAddressOrPoint = !match.geometry;
+    const nextKm = isAddressOrPoint ? 0.75 * KM_PER_MILE : sliceKm;
+    const nextMajor = isAddressOrPoint ? false : majorRoadsOnly;
+    if (isAddressOrPoint) {
+      setSliceKm(nextKm);
+      setMajorRoadsOnly(false);
+      setShowCenterPin(true);
+    }
+    await loadCity(match.name, lon, lat, nextKm, nextMajor);
   };
 
   const handleExportPNG = () => {
@@ -366,6 +488,7 @@ export function UrbanPosters({ onCacheUpdated }: UrbanPostersProps) {
       subtitle,
       displaySliceLabel,
       showCompassOnPoster,
+      showCenterPin,
       exportSize
     );
     const link = document.createElement('a');
@@ -379,10 +502,10 @@ export function UrbanPosters({ onCacheUpdated }: UrbanPostersProps) {
   return (
     <div className="flex-1 flex min-h-0 overflow-hidden">
       {/* LEFT SIDEBAR: Compact Single-Screen */}
-      <aside className="w-72 shrink-0 border-r border-slate-800/90 bg-slate-900/60 overflow-y-auto p-3 space-y-3">
+      <aside className="w-72 shrink-0 border-r border-slate-800/90 bg-slate-900/60 overflow-y-auto p-3 space-y-2.5">
         <div className="space-y-1.5">
           <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
-            Search Any City
+            Search City or Street Address
           </div>
           <form onSubmit={handleSearch} className="flex gap-1">
             <div className="relative flex-1">
@@ -391,8 +514,8 @@ export function UrbanPosters({ onCacheUpdated }: UrbanPostersProps) {
                 type="text"
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
-                placeholder="San Francisco, Kyoto, Rome..."
-                className="w-full pl-7 pr-2 py-1 rounded-md bg-slate-950 border border-slate-800 text-[11px] text-slate-100"
+                placeholder="Address, neighborhood, or city..."
+                className="w-full pl-7 pr-2 py-1 rounded-md bg-slate-950 border border-slate-800 text-[11px] text-slate-100 placeholder:text-slate-500"
               />
             </div>
             <button
@@ -404,11 +527,32 @@ export function UrbanPosters({ onCacheUpdated }: UrbanPostersProps) {
             </button>
           </form>
 
+          {searchMatches.length > 0 && (
+            <div className="max-h-28 overflow-y-auto rounded-md border border-slate-800 bg-slate-950 divide-y divide-slate-800/50">
+              {searchMatches.map((m) => (
+                <button
+                  key={m.id}
+                  onClick={() => void pickSearchMatch(m)}
+                  className="w-full text-left px-2 py-1 text-[10px] text-slate-200 hover:bg-slate-800 flex items-center gap-1.5 cursor-pointer"
+                >
+                  <MapPin className="w-2.5 h-2.5 text-emerald-400 shrink-0" />
+                  <span className="truncate">{m.name}</span>
+                  <span className="ml-auto text-[9px] font-mono text-sky-400 shrink-0">
+                    {m.geometry ? 'City' : 'Address'}
+                  </span>
+                </button>
+              ))}
+            </div>
+          )}
+
           <div className="grid grid-cols-3 gap-1">
             {CITY_PRESETS.map((c) => (
               <button
                 key={c.name}
-                onClick={() => void loadCity(c.name, c.lon, c.lat, sliceKm, majorRoadsOnly)}
+                onClick={() => {
+                  setShowCenterPin(false);
+                  void loadCity(c.name, c.lon, c.lat, sliceKm, majorRoadsOnly);
+                }}
                 className={`flex items-center gap-1 px-1.5 py-1 rounded-md border text-[10px] transition-colors cursor-pointer ${
                   cityName === c.name
                     ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
@@ -422,8 +566,8 @@ export function UrbanPosters({ onCacheUpdated }: UrbanPostersProps) {
           </div>
         </div>
 
-        {/* Grid Size with km / mi Switch + Numeric Input */}
-        <div className="space-y-2 pt-2.5 border-t border-slate-800/80">
+        {/* Grid Size with km / mi Switch + Small-Scale Neighborhood Support */}
+        <div className="space-y-1.5 pt-2 border-t border-slate-800/80">
           <div className="flex items-center justify-between">
             <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
               Grid Extent
@@ -447,8 +591,9 @@ export function UrbanPosters({ onCacheUpdated }: UrbanPostersProps) {
             <SliderInput
               label="Square Size"
               value={sliceMiles}
-              min={1}
+              min={0.25}
               max={25}
+              step={0.25}
               suffix="mi"
               onChange={(mi) => {
                 const km = mi * KM_PER_MILE;
@@ -459,9 +604,10 @@ export function UrbanPosters({ onCacheUpdated }: UrbanPostersProps) {
           ) : (
             <SliderInput
               label="Square Size"
-              value={Math.round(sliceKm)}
-              min={2}
+              value={sliceKmRounded}
+              min={0.4}
               max={40}
+              step={0.2}
               suffix="km"
               onChange={(km) => {
                 setSliceKm(km);
@@ -470,21 +616,32 @@ export function UrbanPosters({ onCacheUpdated }: UrbanPostersProps) {
             />
           )}
 
-          <label className="flex items-center gap-1.5 text-[10px] text-slate-300 cursor-pointer">
-            <input
-              type="checkbox"
-              checked={majorRoadsOnly}
-              onChange={(e) => {
-                const next = e.target.checked;
-                setMajorRoadsOnly(next);
-                if (!next && dataset && !dataset.ways.some((w) => w.kind === 'residential')) {
-                  void loadCity(cityName, activeCoords.lon, activeCoords.lat, sliceKm, false);
-                }
-              }}
-              className="accent-emerald-500"
-            />
-            Major roads &amp; rivers only (hide local streets)
-          </label>
+          <div className="flex items-center justify-between gap-2 text-[10px] text-slate-300">
+            <label className="flex items-center gap-1 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={majorRoadsOnly}
+                onChange={(e) => {
+                  const next = e.target.checked;
+                  setMajorRoadsOnly(next);
+                  if (!next && dataset && !dataset.ways.some((w) => w.kind === 'residential')) {
+                    void loadCity(cityName, activeCoords.lon, activeCoords.lat, sliceKm, false);
+                  }
+                }}
+                className="accent-emerald-500"
+              />
+              Major roads only
+            </label>
+            <label className="flex items-center gap-1 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={showCenterPin}
+                onChange={(e) => setShowCenterPin(e.target.checked)}
+                className="accent-amber-400"
+              />
+              Center pin
+            </label>
+          </div>
 
           <button
             onClick={() =>
@@ -498,27 +655,27 @@ export function UrbanPosters({ onCacheUpdated }: UrbanPostersProps) {
           </button>
         </div>
 
-        {/* Poster Themes + Compact Legend */}
-        <div className="space-y-2 pt-2.5 border-t border-slate-800/80">
+        {/* 10 Poster Themes + Editable Title */}
+        <div className="space-y-1.5 pt-2 border-t border-slate-800/80">
           <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
-            Theme &amp; Legend
+            Theme ({THEMES.length}) &amp; Title
           </div>
-          <div className="grid grid-cols-2 gap-1.5">
+          <div className="grid grid-cols-2 gap-1 max-h-32 overflow-y-auto pr-0.5">
             {THEMES.map((t) => (
               <button
                 key={t.id}
                 onClick={() => setThemeId(t.id)}
-                className={`p-1.5 rounded-lg border text-left transition-all cursor-pointer ${
+                className={`p-1.5 rounded-md border text-left transition-all cursor-pointer ${
                   themeId === t.id
                     ? 'border-emerald-400 ring-1 ring-emerald-400/40'
                     : 'border-slate-800 hover:border-slate-700'
                 }`}
                 style={{ backgroundColor: t.bg }}
               >
-                <div className="text-[11px] font-semibold" style={{ color: t.text }}>
+                <div className="text-[10px] font-semibold truncate" style={{ color: t.text }}>
                   {t.name}
                 </div>
-                <div className="flex gap-1 mt-1">
+                <div className="flex gap-1 mt-0.5">
                   <span className="w-3 h-1 rounded-full" style={{ backgroundColor: t.motorway }} />
                   <span className="w-3 h-1 rounded-full" style={{ backgroundColor: t.primary }} />
                   <span className="w-3 h-1 rounded-full" style={{ backgroundColor: t.waterway }} />
@@ -527,22 +684,30 @@ export function UrbanPosters({ onCacheUpdated }: UrbanPostersProps) {
             ))}
           </div>
 
-          <div className="p-2 rounded-md bg-slate-950 border border-slate-800 grid grid-cols-2 gap-x-2 gap-y-1 text-[10px]">
+          <input
+            type="text"
+            value={cityName}
+            onChange={(e) => setCityName(e.target.value)}
+            placeholder="Poster Title"
+            className="w-full px-2 py-1 rounded bg-slate-950 border border-slate-800 text-[11px] text-slate-100"
+          />
+
+          <div className="p-1.5 rounded-md bg-slate-950 border border-slate-800 grid grid-cols-3 gap-x-1.5 gap-y-0.5 text-[9.5px]">
             {[
               { label: 'Highways', color: theme.motorway },
               { label: 'Primary', color: theme.primary },
               { label: 'Secondary', color: theme.secondary },
               { label: 'Local', color: theme.residential },
-              { label: 'Waterways', color: theme.waterway },
+              { label: 'Water', color: theme.waterway },
             ].map((row) => (
-              <div key={row.label} className="flex items-center gap-1.5 text-slate-300">
-                <span className="w-3.5 h-1 rounded-full shrink-0" style={{ backgroundColor: row.color }} />
+              <div key={row.label} className="flex items-center gap-1 text-slate-300">
+                <span className="w-2.5 h-1 rounded-full shrink-0" style={{ backgroundColor: row.color }} />
                 <span>{row.label}</span>
               </div>
             ))}
           </div>
 
-          <label className="flex items-center gap-1.5 text-[11px] text-slate-300 cursor-pointer">
+          <label className="flex items-center gap-1.5 text-[10px] text-slate-300 cursor-pointer">
             <input
               type="checkbox"
               checked={showCompassOnPoster}
@@ -555,7 +720,7 @@ export function UrbanPosters({ onCacheUpdated }: UrbanPostersProps) {
 
         {/* Compact Street Orientation Compass Card */}
         {dataset && showCompassOnPoster && (
-          <div className="pt-2.5 border-t border-slate-800/80 space-y-1.5">
+          <div className="pt-2 border-t border-slate-800/80 space-y-1">
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-1 text-[10px] font-semibold uppercase tracking-wider text-slate-400">
                 <Compass className="w-3 h-3 text-amber-400" />
@@ -567,7 +732,7 @@ export function UrbanPosters({ onCacheUpdated }: UrbanPostersProps) {
             </div>
 
             <div className="p-2 rounded-lg bg-slate-950 border border-slate-800 flex items-center gap-2.5">
-              <svg viewBox="-100 -100 200 200" className="w-20 h-20 shrink-0">
+              <svg viewBox="-100 -100 200 200" className="w-16 h-16 shrink-0">
                 <circle r="85" fill="none" stroke="#1e293b" strokeWidth="1" />
                 <line x1="-85" y1="0" x2="85" y2="0" stroke="#1e293b" strokeWidth="1" />
                 <line x1="0" y1="-85" x2="0" y2="85" stroke="#1e293b" strokeWidth="1" />
@@ -591,7 +756,7 @@ export function UrbanPosters({ onCacheUpdated }: UrbanPostersProps) {
                   );
                 })}
               </svg>
-              <div className="text-[10px] text-slate-400 space-y-1">
+              <div className="text-[10px] text-slate-400 space-y-0.5">
                 <div className="font-mono text-slate-300 flex items-center gap-1.5">
                   <span>{dataset.ways.length.toLocaleString()} ways</span>
                   {fromCache && (
@@ -601,7 +766,7 @@ export function UrbanPosters({ onCacheUpdated }: UrbanPostersProps) {
                   )}
                 </div>
                 <p className="text-[9.5px] leading-snug text-slate-500">
-                  70+ = strict grid (Chicago); &lt;35 = organic (Paris).
+                  70+ = strict grid; &lt;35 = organic.
                 </p>
               </div>
             </div>
@@ -614,7 +779,7 @@ export function UrbanPosters({ onCacheUpdated }: UrbanPostersProps) {
         {loading && (
           <div className="absolute top-3 left-1/2 -translate-x-1/2 z-20 flex items-center gap-2 px-3.5 py-1.5 rounded-lg bg-slate-900/95 border border-slate-700 text-xs text-slate-200 shadow-xl">
             <Loader2 className="w-3.5 h-3.5 text-emerald-400 animate-spin" />
-            Fetching OpenStreetMap geometry for {cityName} ({displaySliceLabel})...
+            Loading vector streets for {cityName} ({displaySliceLabel})...
           </div>
         )}
 

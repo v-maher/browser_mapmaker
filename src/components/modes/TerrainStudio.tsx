@@ -28,6 +28,7 @@ import {
   exportTerrainSVG,
   renderTerrainToCanvas,
   type ElevationUnit,
+  type LegendStyle,
   type TerrainStyle,
 } from '../../lib/terrainRenderer';
 
@@ -75,6 +76,7 @@ export function TerrainStudio({
   const [cityQuery, setCityQuery] = useState<string>('');
   const [addingCity, setAddingCity] = useState<boolean>(false);
   const [showLegend, setShowLegend] = useState<boolean>(true);
+  const [legendStyle, setLegendStyle] = useState<LegendStyle>('round');
   const [showTitle, setShowTitle] = useState<boolean>(true);
   const [unit, setUnit] = useState<ElevationUnit>('ft');
   const [bgColor, setBgColor] = useState<string>('#0b1120');
@@ -176,6 +178,7 @@ export function TerrainStudio({
       showLowestPoint,
       labelSize,
       showLegend,
+      legendStyle,
       showTitle,
       title: customTitle,
       subtitle: customSubtitle,
@@ -204,6 +207,7 @@ export function TerrainStudio({
       showLowestPoint,
       labelSize,
       showLegend,
+      legendStyle,
       showTitle,
       customTitle,
       customSubtitle,
@@ -310,8 +314,13 @@ export function TerrainStudio({
             <span className={`text-right ${estimate.estimatedMB > 8 ? 'text-amber-300' : 'text-emerald-300'}`}>
               ~{estimate.estimatedMB} MB
             </span>
-            <span className="col-span-2 text-slate-500">
-              Grid: {estimate.gridWidth}×{estimate.gridHeight}px
+            <span className="text-slate-500">
+              {estimate.gridWidth}×{estimate.gridHeight}px
+            </span>
+            <span className="text-right text-slate-500" title="Ground cell size: smaller m/px preserves sharper mountain peaks">
+              ~{estimate.metersPerPixel >= 1000
+                ? `${(estimate.metersPerPixel / 1000).toFixed(1)} km/px`
+                : `${estimate.metersPerPixel} m/px`}
             </span>
           </div>
 
@@ -428,7 +437,7 @@ export function TerrainStudio({
             </div>
             <label
               className="flex items-center gap-1 text-[10px] text-slate-300 cursor-pointer"
-              title="Mask underwater bathymetry (≤ 0 m) so coastal ocean trenches don't flatten land colors"
+              title="Mask oceans, harbors, bays, and Great Lakes (e.g. Lake Erie, NY Harbor) using OpenStreetMap coastlines"
             >
               <input
                 type="checkbox"
@@ -436,7 +445,7 @@ export function TerrainStudio({
                 onChange={(e) => setMaskOcean(e.target.checked)}
                 className="accent-sky-400"
               />
-              Mask Ocean
+              Mask Water
             </label>
           </div>
           <div className="grid grid-cols-3 gap-1">
@@ -696,6 +705,28 @@ export function TerrainStudio({
                   </div>
                 )}
               </div>
+              {showLegend && (
+                <div className="flex items-center justify-between text-[11px]">
+                  <span className="text-slate-400">Colorbar</span>
+                  <div className="flex gap-1 bg-slate-950 p-0.5 rounded border border-slate-800">
+                    {[
+                      { id: 'round', label: 'Round Ticks' },
+                      { id: 'percentiles', label: '10/50/90% + Hist' },
+                    ].map((opt) => (
+                      <button
+                        key={opt.id}
+                        onClick={() => setLegendStyle(opt.id as LegendStyle)}
+                        className={`px-1.5 py-0.5 rounded text-[10px] cursor-pointer ${
+                          legendStyle === opt.id ? 'bg-slate-800 text-emerald-300 font-medium' : 'text-slate-400'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+
               <div className="flex items-center justify-between text-[11px]">
                 <span className="text-slate-400">Units</span>
                 <div className="flex gap-1 bg-slate-950 p-0.5 rounded border border-slate-800">

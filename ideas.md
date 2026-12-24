@@ -27,4 +27,12 @@ The define region map box says that an api is needed for the base map
 some things like mountains give non polygon results that are nothing
 
 
+122226
+
+Add and about section that details where the data comes for to create all the maps
+
+Add a contact section as done in virtual_apocalypse project
+
+Ridgeline doesnt seem to be working right, for example, no ridge lines around page, AZ
+
 

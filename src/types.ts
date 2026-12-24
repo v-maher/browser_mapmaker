@@ -28,6 +28,7 @@ export interface DownloadEstimate {
   estimatedMB: number;
   gridWidth: number;
   gridHeight: number;
+  metersPerPixel: number;
 }
 
 export interface DownloadProgress {
@@ -40,15 +41,25 @@ export interface DownloadProgress {
   etaSeconds: number | null;
 }
 
+export interface ElevationPoint {
+  lon: number;
+  lat: number;
+  elevMeters: number;
+}
+
 export interface DemGrid {
   width: number;
   height: number;
   elevations: Float32Array; // meters (NaN for masked-out pixels)
   mask: Uint8Array;         // 1 = inside region, 0 = outside
+  waterMask?: Uint8Array;   // 1 = water body (ocean, harbor, lake, river from OpenFreeMap), 0 = land
   bbox: BBox;
   minElev: number;
   maxElev: number;
   zoom: number;
+  /** High-resolution (z12/z13) refined extrema inside the region for consistent accuracy across Draft/Standard/Print */
+  exactHigh?: ElevationPoint;
+  exactLow?: ElevationPoint;
 }
 
 export interface StorageStats {

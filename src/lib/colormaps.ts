@@ -130,6 +130,62 @@ export const COLOR_PALETTES: ColorPalette[] = [
     stops: ['#5e4fa2', '#3288bd', '#66c2a5', '#abdda4', '#e6f598', '#fee08b', '#fdae61', '#f46d43', '#d53e4f'],
     description: 'High-contrast classic scientific spectrum',
   },
+  {
+    id: 'terracotta_clay',
+    name: 'Terracotta Clay',
+    kind: 'continuous',
+    stops: ['#3d4a3e', '#65735c', '#9c9e7e', '#ccb995', '#c9936e', '#b36e52', '#8c4c3e', '#d6c8bc'],
+    description: 'Mediterranean olive valleys to warm terracotta ridges',
+  },
+  {
+    id: 'pacific_nw',
+    name: 'Pacific NW',
+    kind: 'continuous',
+    stops: ['#1b362d', '#2e5244', '#4d705c', '#748f78', '#99a896', '#b5b8b1', '#d1d4d0', '#f0f2f0'],
+    description: 'Deep evergreen fir rising to misty granite and snow',
+  },
+  {
+    id: 'glacier_slate',
+    name: 'Glacier Slate',
+    kind: 'continuous',
+    stops: ['#1c2833', '#2e4053', '#4a6278', '#6f89a0', '#96afc2', '#bdd1df', '#dde9f0', '#f5f9fc'],
+    description: 'Cool glacial moraine slate to bright icefields',
+  },
+  {
+    id: 'sandstone_sage',
+    name: 'Sandstone Sage',
+    kind: 'continuous',
+    stops: ['#525e4f', '#7d856c', '#b0ab89', '#d1b588', '#c78c5e', '#a86244', '#7d4638', '#cfbda8'],
+    description: 'Muted desert sagebrush to red-rock canyon walls',
+  },
+  {
+    id: 'sakura_mist',
+    name: 'Sakura Mist',
+    kind: 'continuous',
+    stops: ['#2a2c3b', '#444659', '#676478', '#8f8291', '#b59ea6', '#d4bcc0', '#ebd8da', '#faf2f2'],
+    description: 'Soft Japanese woodblock indigo to pale blossom cream',
+  },
+  {
+    id: 'copper_patina',
+    name: 'Copper Patina',
+    kind: 'continuous',
+    stops: ['#19383a', '#295757', '#457873', '#6f968b', '#a3a893', '#c49d74', '#b07b54', '#e3d5c5'],
+    description: 'Oxidized verdigris teal to warm burnished bronze',
+  },
+  {
+    id: 'nocturne_gold',
+    name: 'Nocturne Gold',
+    kind: 'continuous',
+    stops: ['#0d1321', '#1a243b', '#2c3a59', '#495875', '#787d8a', '#a89a7c', '#cfb67e', '#f2e2b6'],
+    description: 'Midnight indigo lowlands ascending to antique gold peaks',
+  },
+  {
+    id: 'highland_heather',
+    name: 'Highland Heather',
+    kind: 'continuous',
+    stops: ['#2b362e', '#475447', '#6a7060', '#877f7d', '#9e8894', '#b5a2ad', '#cfc4ca', '#ece8ea'],
+    description: 'Scottish peat moss, misty heather, and silver summits',
+  },
 ];
 
 function hexToRgb(hex: string): [number, number, number] {

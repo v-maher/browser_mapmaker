@@ -5,6 +5,8 @@ import {
   Table2,
   HardDrive,
   Compass,
+  Info,
+  Mail,
 } from 'lucide-react';
 import type { StorageStats, StudioMode } from '../types';
 import { formatBytes } from '../lib/storage';
@@ -14,6 +16,8 @@ interface HeaderProps {
   onModeChange: (m: StudioMode) => void;
   storageStats: StorageStats | null;
   onOpenStorage: () => void;
+  onOpenAbout: () => void;
+  onOpenContact: () => void;
 }
 
 const MODES: Array<{ id: StudioMode; label: string; icon: typeof Mountain; hint: string }> = [
@@ -23,7 +27,14 @@ const MODES: Array<{ id: StudioMode; label: string; icon: typeof Mountain; hint:
   { id: 'urban', label: 'Urban & Waterways', icon: MapIcon, hint: 'Minimalist road posters & street orientation compasses' },
 ];
 
-export function Header({ mode, onModeChange, storageStats, onOpenStorage }: HeaderProps) {
+export function Header({
+  mode,
+  onModeChange,
+  storageStats,
+  onOpenStorage,
+  onOpenAbout,
+  onOpenContact,
+}: HeaderProps) {
   const cacheSize = storageStats ? formatBytes(storageStats.approxCacheBytes) : '0 B';
 
   return (
@@ -64,16 +75,34 @@ export function Header({ mode, onModeChange, storageStats, onOpenStorage }: Head
         })}
       </nav>
 
-      {/* Local Browser Cache Button */}
-      <button
-        onClick={onOpenStorage}
-        className="flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-slate-900 hover:bg-slate-800 border border-slate-800 text-[11px] text-slate-300 transition-colors shrink-0 cursor-pointer"
-        title="Inspect local browser cache & storage"
-      >
-        <HardDrive className="w-3 h-3 text-sky-400" />
-        <span className="hidden md:inline text-slate-400">Cache:</span>
-        <span className="font-mono font-medium text-slate-200">{cacheSize}</span>
-      </button>
+      {/* Right Utility Actions: About, Contact, Cache */}
+      <div className="flex items-center gap-1.5 shrink-0">
+        <button
+          onClick={onOpenAbout}
+          className="flex items-center gap-1 px-2 py-1 rounded-md bg-slate-900 hover:bg-slate-800 border border-slate-800 text-[11px] text-slate-300 transition-colors cursor-pointer"
+          title="About MapInASnap & data sources"
+        >
+          <Info className="w-3 h-3 text-emerald-400" />
+          <span className="hidden lg:inline">About</span>
+        </button>
+        <button
+          onClick={onOpenContact}
+          className="flex items-center gap-1 px-2 py-1 rounded-md bg-slate-900 hover:bg-slate-800 border border-slate-800 text-[11px] text-slate-300 transition-colors cursor-pointer"
+          title="Send feedback or report an issue"
+        >
+          <Mail className="w-3 h-3 text-amber-400" />
+          <span className="hidden lg:inline">Contact</span>
+        </button>
+        <button
+          onClick={onOpenStorage}
+          className="flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-slate-900 hover:bg-slate-800 border border-slate-800 text-[11px] text-slate-300 transition-colors cursor-pointer"
+          title="Inspect local browser cache & storage"
+        >
+          <HardDrive className="w-3 h-3 text-sky-400" />
+          <span className="hidden md:inline text-slate-400">Cache:</span>
+          <span className="font-mono font-medium text-slate-200">{cacheSize}</span>
+        </button>
+      </div>
     </header>
   );
 }

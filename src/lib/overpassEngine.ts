@@ -140,13 +140,13 @@ export function cropUrbanDataset(source: UrbanDataset, targetBBox: BBox): UrbanD
 }
 
 function chooseVectorZoom(bbox: BBox, majorOnly: boolean): number {
-  const widthKm = Math.sqrt(Math.max(1, estimateBBoxAreaKm2(bbox)));
+  const widthKm = Math.sqrt(Math.max(1e-4, estimateBBoxAreaKm2(bbox)));
   if (majorOnly) {
     if (widthKm <= 12) return 12;
     if (widthKm <= 28) return 11;
     return 10;
   }
-  if (widthKm <= 4) return 14;
+  if (widthKm <= 5) return 14;
   if (widthKm <= 10) return 13;
   if (widthKm <= 22) return 12;
   return 11;

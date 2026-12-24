@@ -4,9 +4,11 @@ import type {
   DemGrid,
   DownloadEstimate,
   DownloadProgress,
+  ElevationPoint,
   ResolutionPreset,
 } from '../types';
 import { getCachedTile, putCachedTile } from './storage';
+import { fetchWaterMask } from './waterMask';
 
 const TERRARIUM_URL = 'https://s3.amazonaws.com/elevation-tiles-prod/terrarium';
 const TILE_SIZE = 256;
@@ -47,8 +49,8 @@ const TARGET_MAX_DIM: Record<ResolutionPreset, number> = {
 
 const MAX_TILES_FOR_PRESET: Record<ResolutionPreset, number> = {
   draft: 25,
-  standard: 80,
-  print: 220,
+  standard: 75,
+  print: 160,
 };
 
 /**
@@ -92,12 +94,19 @@ export function estimateDemDownload(bbox: BBox, preset: ResolutionPreset): Downl
   const rawH = mercH * Math.pow(2, chosenZoom) * TILE_SIZE;
   const scale = Math.min(1, targetDim / Math.max(rawW, rawH));
 
+  const gridWidth = Math.max(64, Math.round(rawW * scale));
+  const gridHeight = Math.max(64, Math.round(rawH * scale));
+  const midLat = (south + north) / 2;
+  const widthMeters = Math.abs(east - west) * 111320 * Math.max(0.15, Math.cos((midLat * Math.PI) / 180));
+  const metersPerPixel = Math.max(1, Math.round(widthMeters / gridWidth));
+
   return {
     zoom: chosenZoom,
     tileCount,
     estimatedMB: Number(((tileCount * AVG_TILE_KB) / 1024).toFixed(1)),
-    gridWidth: Math.max(64, Math.round(rawW * scale)),
-    gridHeight: Math.max(64, Math.round(rawH * scale)),
+    gridWidth,
+    gridHeight,
+    metersPerPixel,
   };
 }
 
@@ -162,8 +171,66 @@ export function buildPolygonMask(
 }
 
 /**
+ * Clean 1-pixel / thin-seam AWS Mapzen Terrarium corruption (e.g. 5,000ft seams in flat farmland)
+ * directly on a raw 256x256 tile BEFORE bilinear resampling can smear them into 2x2 blocks.
+ */
+function despikeRawTile(grid: Float32Array, z: number): Float32Array {
+  const out = new Float32Array(grid);
+  const w = TILE_SIZE;
+  const h = TILE_SIZE;
+  const hardThresh = z >= 12 ? 75 : z >= 9 ? 140 : 260;
+  const buf = new Float32Array(9);
+
+  for (let y = 0; y < h; y++) {
+    const row = y * w;
+    for (let x = 0; x < w; x++) {
+      const idx = row + x;
+      const v = grid[idx];
+      if (Number.isNaN(v)) continue;
+
+      let cnt = 0;
+      for (let dy = -1; dy <= 1; dy++) {
+        const ny = y + dy;
+        if (ny < 0 || ny >= h) continue;
+        const rOff = ny * w;
+        for (let dx = -1; dx <= 1; dx++) {
+          const nx = x + dx;
+          if (nx < 0 || nx >= w) continue;
+          const nv = grid[rOff + nx];
+          if (!Number.isNaN(nv)) buf[cnt++] = nv;
+        }
+      }
+      if (cnt < 4) continue;
+
+      // Insertion sort <=9 elements in-place (zero GC pressure)
+      for (let i = 1; i < cnt; i++) {
+        const key = buf[i];
+        let j = i - 1;
+        while (j >= 0 && buf[j] > key) {
+          buf[j + 1] = buf[j];
+          j--;
+        }
+        buf[j + 1] = key;
+      }
+      const med = buf[cnt >> 1];
+      const diff = Math.abs(v - med);
+      if (diff > hardThresh) {
+        out[idx] = med;
+      } else if (diff > 45) {
+        let nearMed = 0;
+        for (let i = 0; i < cnt; i++) {
+          if (Math.abs(buf[i] - med) < 35) nearMed++;
+        }
+        if (nearMed >= 5) out[idx] = med;
+      }
+    }
+  }
+  return out;
+}
+
+/**
  * Fetch Terrarium elevation tiles (with IndexedDB caching, concurrency, live progress & cancel),
- * stitch into a cropped DemGrid, and apply optional GeoJSON boundary mask.
+ * despike raw 256x256 tiles before resampling, stitch into a cropped DemGrid, and refine extrema.
  */
 export async function fetchDemGrid(options: {
   bbox: BBox;
@@ -261,6 +328,17 @@ export async function fetchDemGrid(options: {
       bmp.close();
 
       const tRgba = tctx.getImageData(0, 0, TILE_SIZE, TILE_SIZE).data;
+      const rawTile = new Float32Array(TILE_SIZE * TILE_SIZE);
+      rawTile.fill(NaN);
+      for (let i = 0; i < TILE_SIZE * TILE_SIZE; i++) {
+        const p = i * 4;
+        if (tRgba[p + 3] < 250) continue;
+        const elev = tRgba[p] * 256 + tRgba[p + 1] + tRgba[p + 2] / 256 - 32768;
+        if (elev >= -11000 && elev <= 9000) rawTile[i] = elev;
+      }
+
+      // Despike raw tile BEFORE bilinear resampling so Terrarium seam glitches never smear!
+      const cleanTile = despikeRawTile(rawTile, z);
       const baseX = tile.col * TILE_SIZE;
       const baseY = tile.row * TILE_SIZE;
 
@@ -268,12 +346,7 @@ export async function fetchDemGrid(options: {
         const dstRow = (baseY + ty) * mosaicW + baseX;
         const srcRow = ty * TILE_SIZE;
         for (let tx = 0; tx < TILE_SIZE; tx++) {
-          const p = (srcRow + tx) * 4;
-          if (tRgba[p + 3] < 250) continue;
-          const elev = tRgba[p] * 256 + tRgba[p + 1] + tRgba[p + 2] / 256 - 32768;
-          if (elev >= -11000 && elev <= 9000) {
-            mosaicMeters[dstRow + tx] = elev;
-          }
+          mosaicMeters[dstRow + tx] = cleanTile[srcRow + tx];
         }
       }
 
@@ -282,7 +355,11 @@ export async function fetchDemGrid(options: {
     }
   };
 
+  // Launch OpenFreeMap vector water-mask fetch concurrently with Terrarium DEM tiles
+  const waterMaskPromise = fetchWaterMask(bbox, est.gridWidth, est.gridHeight, signal);
+
   await Promise.all(Array.from({ length: Math.min(CONCURRENCY, tiles.length) }, () => worker()));
+  const waterMask = await waterMaskPromise;
 
   // Resample directly in Float32 meters (bilinear) to exact BBox and output grid dimensions
   const n = Math.pow(2, z);
@@ -364,16 +441,177 @@ export async function fetchDemGrid(options: {
     }
   }
 
+  // Compute a fast P0.05 sanity floor (~20k samples) to reject tiny SRTM radar-reflection
+  // river dips (e.g. 20ft/65ft positive radar pits in Nepal's 194ft Terai plains)
+  const sampleVals: number[] = [];
+  const sampleStride = Math.max(1, Math.floor(totalPx / 25000));
+  for (let i = 0; i < totalPx; i += sampleStride) {
+    const v = elevations[i];
+    if (!Number.isNaN(v)) sampleVals.push(v);
+  }
+  sampleVals.sort((a, b) => a - b);
+  const p005 =
+    sampleVals.length > 200
+      ? sampleVals[Math.max(0, Math.floor(sampleVals.length * 0.0005))]
+      : -Infinity;
+  // Allow real valleys up to 25m (~82ft) below P0.05, but reject deeper tiny SRTM noise pits
+  const minSanityFloor = Number.isFinite(p005) ? p005 - 25 : -Infinity;
+
+  // Detect tiny stray negative SRTM riverbed glitches (<0.08% of valid pixels below 0m)
+  let totalValid = 0;
+  let totalNeg = 0;
   for (let i = 0; i < totalPx; i++) {
     const v = elevations[i];
     if (Number.isNaN(v)) continue;
-    if (v < minElev) minElev = v;
-    if (v > maxElev) maxElev = v;
+    totalValid++;
+    if (v < 0) totalNeg++;
+  }
+  const ignoreStrayNegatives = totalValid > 0 && totalNeg > 0 && totalNeg / totalValid < 0.0008;
+  const effectiveMinFloor = ignoreStrayNegatives ? Math.max(0, minSanityFloor) : minSanityFloor;
+
+  // Divide grid into a 12x12 spatial grid to find top spatially distinct mountain ranges & valley floors
+  const GRID_N = 12;
+  const cellMaxVal = new Float32Array(GRID_N * GRID_N).fill(-Infinity);
+  const cellMaxIdx = new Int32Array(GRID_N * GRID_N).fill(-1);
+  const cellMinVal = new Float32Array(GRID_N * GRID_N).fill(Infinity);
+  const cellMinIdx = new Int32Array(GRID_N * GRID_N).fill(-1);
+
+  let minIdx = -1;
+  let maxIdx = -1;
+  for (let y = 1; y < h - 1; y++) {
+    const row = y * w;
+    const cy = Math.min(GRID_N - 1, Math.floor((y / h) * GRID_N));
+    for (let x = 1; x < w - 1; x++) {
+      const i = row + x;
+      const v = elevations[i];
+      if (Number.isNaN(v)) continue;
+      const cx = Math.min(GRID_N - 1, Math.floor((x / w) * GRID_N));
+      const cIdx = cy * GRID_N + cx;
+
+      if (v > maxElev) {
+        maxElev = v;
+        maxIdx = i;
+      }
+      if (v > cellMaxVal[cIdx]) {
+        cellMaxVal[cIdx] = v;
+        cellMaxIdx[cIdx] = i;
+      }
+
+      if (v < effectiveMinFloor) continue;
+
+      if (v < minElev) {
+        minElev = v;
+        minIdx = i;
+      }
+      if (v < cellMinVal[cIdx]) {
+        cellMinVal[cIdx] = v;
+        cellMinIdx[cIdx] = i;
+      }
+    }
   }
 
+  // Fallback if region is tiny (<3px wide)
+  if (!Number.isFinite(minElev)) {
+    for (let i = 0; i < totalPx; i++) {
+      const v = elevations[i];
+      if (Number.isNaN(v)) continue;
+      if (v < minElev) { minElev = v; minIdx = i; }
+      if (v > maxElev) { maxElev = v; maxIdx = i; }
+    }
+  }
   if (!Number.isFinite(minElev)) {
     minElev = 0;
     maxElev = 1000;
+  }
+
+  const idxToLonLat = (idx: number): [number, number] => {
+    const gx = idx % w;
+    const gy = Math.floor(idx / w);
+    const lon = west + ((gx + 0.5) / w) * (east - west);
+    const mercN = latToMercatorY(north);
+    const mercS = latToMercatorY(south);
+    const mercY = mercN + ((gy + 0.5) / h) * (mercS - mercN);
+    const nRad = Math.PI * (1 - 2 * mercY);
+    const lat = (180 / Math.PI) * Math.atan(0.5 * (Math.exp(nRad) - Math.exp(-nRad)));
+    return [lon, lat];
+  };
+
+  let exactHigh: ElevationPoint | undefined;
+  let exactLow: ElevationPoint | undefined;
+
+  if (z < 12 && maxIdx >= 0 && minIdx >= 0 && !signal?.aborted) {
+    // Stage 1: Refine Top-8 spatially distinct peak clusters & Top-4 valley clusters at z12 (~30m/px)
+    // z12 covers 4x wider area than z13 so sharp summits inside broad ranges are always captured!
+    const peakCands = Array.from({ length: GRID_N * GRID_N }, (_, c) => ({
+      val: cellMaxVal[c],
+      idx: cellMaxIdx[c],
+    }))
+      .filter((c) => c.idx >= 0)
+      .sort((a, b) => b.val - a.val)
+      .slice(0, 8);
+
+    const lowCands = Array.from({ length: GRID_N * GRID_N }, (_, c) => ({
+      val: cellMinVal[c],
+      idx: cellMinIdx[c],
+    }))
+      .filter((c) => c.idx >= 0)
+      .sort((a, b) => a.val - b.val)
+      .slice(0, 4);
+
+    const [highResults, lowResults] = await Promise.all([
+      Promise.all(
+        peakCands.map((c) => {
+          const [lon, lat] = idxToLonLat(c.idx);
+          return refineExtremaAtZoom(lon, lat, 12, 'max', geometry, bbox, signal);
+        })
+      ),
+      Promise.all(
+        lowCands.map((c) => {
+          const [lon, lat] = idxToLonLat(c.idx);
+          return refineExtremaAtZoom(lon, lat, 12, 'min', geometry, bbox, signal, effectiveMinFloor);
+        })
+      ),
+    ]);
+
+    let bestHigh: ElevationPoint | undefined;
+    for (const r of highResults) {
+      if (r && (!bestHigh || r.elevMeters > bestHigh.elevMeters)) bestHigh = r;
+    }
+    let bestLow: ElevationPoint | undefined;
+    for (const r of lowResults) {
+      if (r && (!bestLow || r.elevMeters < bestLow.elevMeters)) bestLow = r;
+    }
+
+    // Stage 2: 1 extra z13 (~15m/px) tile on the winning peak to nail razor-sharp spires (e.g. Granite Peak)
+    if (bestHigh && !signal?.aborted) {
+      const z13Peak = await refineExtremaAtZoom(
+        bestHigh.lon,
+        bestHigh.lat,
+        13,
+        'max',
+        geometry,
+        bbox,
+        signal
+      );
+      if (z13Peak && z13Peak.elevMeters >= bestHigh.elevMeters - 10) {
+        bestHigh = z13Peak;
+      }
+    }
+
+    // Always trust the despiked high-res verified extrema directly (never let coarse seams override!)
+    if (bestHigh) {
+      exactHigh = bestHigh;
+      maxElev = bestHigh.elevMeters;
+    }
+    if (bestLow) {
+      exactLow = bestLow;
+      minElev = bestLow.elevMeters;
+    }
+  } else if (maxIdx >= 0 && minIdx >= 0) {
+    const [hiLon, hiLat] = idxToLonLat(maxIdx);
+    const [loLon, loLat] = idxToLonLat(minIdx);
+    exactHigh = { lon: hiLon, lat: hiLat, elevMeters: maxElev };
+    exactLow = { lon: loLon, lat: loLat, elevMeters: minElev };
   }
 
   return {
@@ -381,11 +619,114 @@ export async function fetchDemGrid(options: {
     height: est.gridHeight,
     elevations,
     mask,
+    waterMask,
     bbox,
     minElev,
     maxElev,
     zoom: z,
+    exactHigh,
+    exactLow,
   };
+}
+
+/**
+ * Fetch a single high-resolution Terrarium tile (z12 or z13) around a candidate peak or valley,
+ * despike the raw 256x256 tile, mask via fast <2ms Canvas2D rasterization, and return exact elevation.
+ */
+async function refineExtremaAtZoom(
+  lon: number,
+  lat: number,
+  z: number,
+  mode: 'max' | 'min',
+  geometry: Feature<Polygon | MultiPolygon> | undefined,
+  bbox: BBox,
+  signal?: AbortSignal,
+  minFloor = -Infinity
+): Promise<ElevationPoint | null> {
+  const tx = Math.max(0, Math.min(Math.pow(2, z) - 1, lonToTileX(lon, z)));
+  const ty = Math.max(0, Math.min(Math.pow(2, z) - 1, latToTileY(lat, z)));
+  const cacheKey = `terrarium/${z}/${tx}/${ty}`;
+
+  try {
+    let blob = await getCachedTile(cacheKey);
+    if (!blob) {
+      const url = `${TERRARIUM_URL}/${z}/${tx}/${ty}.png`;
+      const res = await fetch(url, { signal, mode: 'cors' });
+      if (!res.ok) return null;
+      blob = await res.blob();
+      void putCachedTile(cacheKey, blob);
+    }
+    if (signal?.aborted) return null;
+
+    const bmp = await createImageBitmap(blob, {
+      colorSpaceConversion: 'none',
+      premultiplyAlpha: 'none',
+    });
+    const c = document.createElement('canvas');
+    c.width = TILE_SIZE;
+    c.height = TILE_SIZE;
+    const ctx = c.getContext('2d', { willReadFrequently: true })!;
+    ctx.drawImage(bmp, 0, 0, TILE_SIZE, TILE_SIZE);
+    bmp.close();
+
+    const rgba = ctx.getImageData(0, 0, TILE_SIZE, TILE_SIZE).data;
+    const rawGrid = new Float32Array(TILE_SIZE * TILE_SIZE);
+    rawGrid.fill(NaN);
+
+    for (let i = 0; i < TILE_SIZE * TILE_SIZE; i++) {
+      const p = i * 4;
+      if (rgba[p + 3] < 250) continue;
+      const elev = rgba[p] * 256 + rgba[p + 1] + rgba[p + 2] / 256 - 32768;
+      if (elev >= -11000 && elev <= 9000) rawGrid[i] = elev;
+    }
+
+    const grid = despikeRawTile(rawGrid, z);
+
+    const tileW = tileXToLon(tx, z);
+    const tileE = tileXToLon(tx + 1, z);
+    const tileN = tileYToLat(ty, z);
+    const tileS = tileYToLat(ty + 1, z);
+    const tileBBox: BBox = [tileW, tileS, tileE, tileN];
+    const [bW, bS, bE, bN] = bbox;
+
+    const tileMask = buildPolygonMask(geometry, tileBBox, TILE_SIZE, TILE_SIZE);
+
+    let bestVal = mode === 'max' ? -Infinity : Infinity;
+    let bestLon = lon;
+    let bestLat = lat;
+    const n = Math.pow(2, z);
+
+    for (let py = 1; py < TILE_SIZE - 1; py++) {
+      const mercY = (ty + (py + 0.5) / TILE_SIZE) / n;
+      const nRad = Math.PI * (1 - 2 * mercY);
+      const pLat = (180 / Math.PI) * Math.atan(0.5 * (Math.exp(nRad) - Math.exp(-nRad)));
+      if (pLat < bS || pLat > bN) continue;
+
+      const rowOff = py * TILE_SIZE;
+      for (let px = 1; px < TILE_SIZE - 1; px++) {
+        const idx = rowOff + px;
+        if (tileMask[idx] === 0) continue;
+        const v = grid[idx];
+        if (Number.isNaN(v)) continue;
+        if (mode === 'min' && v < minFloor) continue;
+
+        const isBetter = mode === 'max' ? v > bestVal : v < bestVal;
+        if (!isBetter) continue;
+
+        const pLon = tileW + ((px + 0.5) / TILE_SIZE) * (tileE - tileW);
+        if (pLon < bW || pLon > bE) continue;
+
+        bestVal = v;
+        bestLon = pLon;
+        bestLat = pLat;
+      }
+    }
+
+    if (!Number.isFinite(bestVal)) return null;
+    return { lon: bestLon, lat: bestLat, elevMeters: bestVal };
+  } catch {
+    return null;
+  }
 }
 
 /**

@@ -4,6 +4,8 @@ import { getDefaultArea } from './lib/boundaries';
 import { clearAllCache, getStorageStats } from './lib/storage';
 import { Header } from './components/Header';
 import { StorageModal } from './components/StorageModal';
+import { AboutModal } from './components/AboutModal';
+import { ContactModal } from './components/ContactModal';
 import { TerrainStudio } from './components/modes/TerrainStudio';
 import { DataMapStudio } from './components/modes/DataMapStudio';
 import { GeoTopologyLab } from './components/modes/GeoTopologyLab';
@@ -14,6 +16,8 @@ export default function App() {
   const [selectedArea, setSelectedArea] = useState<SelectedArea>(() => getDefaultArea());
   const [storageStats, setStorageStats] = useState<StorageStats | null>(null);
   const [storageOpen, setStorageOpen] = useState(false);
+  const [aboutOpen, setAboutOpen] = useState(false);
+  const [contactOpen, setContactOpen] = useState(false);
 
   const refreshStorage = useCallback(async () => {
     const stats = await getStorageStats();
@@ -39,6 +43,8 @@ export default function App() {
           void refreshStorage();
           setStorageOpen(true);
         }}
+        onOpenAbout={() => setAboutOpen(true)}
+        onOpenContact={() => setContactOpen(true)}
       />
 
       {mode === 'terrain' && (
@@ -60,6 +66,8 @@ export default function App() {
         onClose={() => setStorageOpen(false)}
         onClear={handleClearCache}
       />
+      <AboutModal open={aboutOpen} onClose={() => setAboutOpen(false)} />
+      <ContactModal open={contactOpen} onClose={() => setContactOpen(false)} />
     </div>
   );
 }
