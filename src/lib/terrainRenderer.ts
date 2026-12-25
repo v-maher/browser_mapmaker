@@ -7,6 +7,22 @@ export type TerrainStyle = 'hypsometric' | 'ridgeline' | 'contours';
 export type ElevationUnit = 'ft' | 'm';
 export type LegendStyle = 'round' | 'percentiles';
 
+export interface ProfileLine {
+  x0: number; // normalized [0..1] across map width
+  y0: number; // normalized [0..1] across map height
+  x1: number;
+  y1: number;
+}
+
+export interface ProfileSampleResult {
+  points: Array<{ t: number; elevMeters: number | null }>;
+  distanceKm: number;
+  minMeters: number;
+  maxMeters: number;
+  gainMeters: number;
+  lossMeters: number;
+}
+
 export interface TerrainRenderOptions {
   style: TerrainStyle;
   paletteId: string;
@@ -17,11 +33,15 @@ export interface TerrainRenderOptions {
   vertExag: number;     // 0.2 - 5.0
   floodEnabled: boolean;
   floodLevelMeters: number;
-  maskOcean?: boolean; // Mask out underwater bathymetry (elev <= 0m) so land color scale stays clean
+  maskOcean?: boolean; // Mask out water bodies so land color scale stays clean
   showBorder: boolean;
   showCities: boolean;
   showHighestPoint?: boolean;
   showLowestPoint?: boolean;
+  showCompassRose?: boolean;
+  showGraticule?: boolean;
+  showDoubleFrame?: boolean;
+  profileLine?: ProfileLine | null;
   labelSize?: number; // base font px (default 11)
   showLegend: boolean;
   legendStyle?: LegendStyle;
@@ -315,6 +335,11 @@ export function renderTerrainToCanvas(
     renderContoursLayer(ctx, dem, renderOpts, padSide, padTop, mapW, mapH, vmin, vmax, uiScale, hasOceanBathymetry);
   }
 
+  // Draw lat/lon graticule grid (behind labels, over terrain)
+  if (renderOpts.showGraticule) {
+    drawGraticuleOverlay(ctx, dem.bbox, padSide, padTop, mapW, mapH, renderOpts.bgColor, uiScale);
+  }
+
   // Draw crisp GeoJSON boundary border (suppressed in ridgeline mode and maritime-cropped islands;
   // when Mask Water is active, offshore/lake water segments are clipped so only land borders draw)
   if (renderOpts.showBorder && renderOpts.geometry && renderOpts.style !== 'ridgeline' && !isMaritime) {
@@ -331,6 +356,28 @@ export function renderTerrainToCanvas(
       effectiveMaskWater,
       hasOceanBathymetry
     );
+  }
+
+  // Draw antique double poster frame
+  if (renderOpts.showDoubleFrame) {
+    drawDoubleFrameOverlay(ctx, padSide, padTop, mapW, mapH, renderOpts.bgColor, uiScale);
+  }
+
+  // Draw classic 8-point compass rose
+  if (renderOpts.showCompassRose) {
+    drawCompassRoseOverlay(
+      ctx,
+      padSide + mapW - Math.round(34 * uiScale),
+      padTop + mapH - Math.round(34 * uiScale),
+      Math.round(22 * uiScale),
+      renderOpts.bgColor,
+      uiScale
+    );
+  }
+
+  // Draw active A -> B elevation profile transect line
+  if (renderOpts.profileLine) {
+    drawProfileTransectOverlay(ctx, renderOpts.profileLine, padSide, padTop, mapW, mapH, uiScale);
   }
 
   // Draw city markers & labels
@@ -1271,4 +1318,278 @@ export function exportTerrainSTL(dem: DemGrid, vertExag: number): Blob {
 
 export function getPaletteById(id: string) {
   return COLOR_PALETTES.find((p) => p.id === id) ?? COLOR_PALETTES[0];
+}
+
+function haversineKm(lon1: number, lat1: number, lon2: number, lat2: number): number {
+  const R = 6371.0088;
+  const dLat = ((lat2 - lat1) * Math.PI) / 180;
+  const dLon = ((lon2 - lon1) * Math.PI) / 180;
+  const a =
+    Math.sin(dLat / 2) ** 2 +
+    Math.cos((lat1 * Math.PI) / 180) *
+      Math.cos((lat2 * Math.PI) / 180) *
+      Math.sin(dLon / 2) ** 2;
+  return 2 * R * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+}
+
+/**
+ * Sample an elevation cross-section along a normalized line [0..1] across a DemGrid.
+ */
+export function sampleElevationProfile(
+  dem: DemGrid,
+  line: ProfileLine,
+  maskWater = true
+): ProfileSampleResult {
+  const steps = 160;
+  const points: Array<{ t: number; elevMeters: number | null }> = [];
+  let minMeters = Infinity;
+  let maxMeters = -Infinity;
+  let gainMeters = 0;
+  let lossMeters = 0;
+  let prevValid: number | null = null;
+
+  const [w, s, e, n] = dem.bbox;
+  const lon0 = w + line.x0 * (e - w);
+  const lon1 = w + line.x1 * (e - w);
+  const lat0 = n - line.y0 * (n - s);
+  const lat1 = n - line.y1 * (n - s);
+  const distanceKm = haversineKm(lon0, lat0, lon1, lat1);
+
+  for (let i = 0; i <= steps; i++) {
+    const t = i / steps;
+    const gx = Math.max(0, Math.min(dem.width - 1, Math.round((line.x0 + (line.x1 - line.x0) * t) * (dem.width - 1))));
+    const gy = Math.max(0, Math.min(dem.height - 1, Math.round((line.y0 + (line.y1 - line.y0) * t) * (dem.height - 1))));
+    const idx = gy * dem.width + gx;
+    const raw = dem.elevations[idx];
+    const isWater = maskWater && (dem.waterMask?.[idx] === 1 || raw <= 0);
+    if (Number.isNaN(raw) || isWater) {
+      points.push({ t, elevMeters: null });
+      continue;
+    }
+    points.push({ t, elevMeters: raw });
+    if (raw < minMeters) minMeters = raw;
+    if (raw > maxMeters) maxMeters = raw;
+    if (prevValid !== null) {
+      const diff = raw - prevValid;
+      if (diff > 0) gainMeters += diff;
+      else lossMeters += -diff;
+    }
+    prevValid = raw;
+  }
+
+  if (!Number.isFinite(minMeters)) {
+    minMeters = 0;
+    maxMeters = 100;
+  }
+  return { points, distanceKm, minMeters, maxMeters, gainMeters, lossMeters };
+}
+
+function drawGraticuleOverlay(
+  ctx: CanvasRenderingContext2D,
+  bbox: [number, number, number, number],
+  ox: number,
+  oy: number,
+  drawW: number,
+  drawH: number,
+  bgColor: string,
+  scaleFactor: number
+) {
+  const [west, south, east, north] = bbox;
+  const mercN = latToMercatorY(north);
+  const mercS = latToMercatorY(south);
+  const mercSpanY = Math.max(1e-9, mercS - mercN);
+  const spanX = Math.max(1e-9, east - west);
+
+  const degStep = (span: number) => {
+    const raw = span / 4;
+    if (raw >= 20) return 20;
+    if (raw >= 10) return 10;
+    if (raw >= 5) return 5;
+    if (raw >= 2) return 2;
+    if (raw >= 1) return 1;
+    if (raw >= 0.5) return 0.5;
+    return 0.2;
+  };
+
+  const lonStep = degStep(east - west);
+  const latStep = degStep(north - south);
+  const isLight = isColorLight(bgColor);
+
+  ctx.save();
+  ctx.strokeStyle = isLight ? 'rgba(15, 23, 42, 0.16)' : 'rgba(226, 232, 240, 0.16)';
+  ctx.fillStyle = isLight ? 'rgba(15, 23, 42, 0.55)' : 'rgba(203, 213, 225, 0.55)';
+  ctx.lineWidth = 0.8 * scaleFactor;
+  ctx.setLineDash([4 * scaleFactor, 4 * scaleFactor]);
+  ctx.font = `500 ${Math.round(8.5 * scaleFactor)}px "JetBrains Mono", monospace`;
+
+  const firstLon = Math.ceil(west / lonStep) * lonStep;
+  for (let lon = firstLon; lon < east; lon += lonStep) {
+    const x = ox + ((lon - west) / spanX) * drawW;
+    ctx.beginPath();
+    ctx.moveTo(x, oy);
+    ctx.lineTo(x, oy + drawH);
+    ctx.stroke();
+
+    const lbl = `${Math.abs(lon).toFixed(lonStep < 1 ? 1 : 0)}°${lon >= 0 ? 'E' : 'W'}`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'top';
+    ctx.fillText(lbl, x, oy + drawH + 9 * scaleFactor);
+  }
+
+  const firstLat = Math.ceil(south / latStep) * latStep;
+  for (let lat = firstLat; lat < north; lat += latStep) {
+    const y = oy + ((latToMercatorY(lat) - mercN) / mercSpanY) * drawH;
+    ctx.beginPath();
+    ctx.moveTo(ox, y);
+    ctx.lineTo(ox + drawW, y);
+    ctx.stroke();
+
+    const lbl = `${Math.abs(lat).toFixed(latStep < 1 ? 1 : 0)}°${lat >= 0 ? 'N' : 'S'}`;
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'bottom';
+    ctx.fillText(lbl, ox + 4 * scaleFactor, y - 2 * scaleFactor);
+  }
+  ctx.restore();
+}
+
+function drawDoubleFrameOverlay(
+  ctx: CanvasRenderingContext2D,
+  ox: number,
+  oy: number,
+  drawW: number,
+  drawH: number,
+  bgColor: string,
+  scaleFactor: number
+) {
+  const isLight = isColorLight(bgColor);
+  ctx.save();
+  ctx.strokeStyle = isLight ? 'rgba(30, 41, 59, 0.7)' : 'rgba(226, 232, 240, 0.55)';
+  ctx.lineWidth = 1.6 * scaleFactor;
+  ctx.strokeRect(ox - 2 * scaleFactor, oy - 2 * scaleFactor, drawW + 4 * scaleFactor, drawH + 4 * scaleFactor);
+  ctx.lineWidth = 0.8 * scaleFactor;
+  ctx.strokeRect(ox - 6 * scaleFactor, oy - 6 * scaleFactor, drawW + 12 * scaleFactor, drawH + 12 * scaleFactor);
+  ctx.restore();
+}
+
+function drawCompassRoseOverlay(
+  ctx: CanvasRenderingContext2D,
+  cx: number,
+  cy: number,
+  radius: number,
+  bgColor: string,
+  scaleFactor: number
+) {
+  const isLight = isColorLight(bgColor);
+  const ink = isLight ? '#1e293b' : '#e2e8f0';
+  const accent = isLight ? '#92400e' : '#fbbf24';
+
+  ctx.save();
+  ctx.translate(cx, cy);
+
+  // Outer ring
+  ctx.strokeStyle = ink;
+  ctx.globalAlpha = 0.45;
+  ctx.lineWidth = 1 * scaleFactor;
+  ctx.beginPath();
+  ctx.arc(0, 0, radius * 0.78, 0, Math.PI * 2);
+  ctx.stroke();
+  ctx.globalAlpha = 0.92;
+
+  // 4 minor diagonal points
+  const minor = radius * 0.55;
+  const inner = radius * 0.16;
+  for (let i = 0; i < 4; i++) {
+    const a = (i * Math.PI) / 2 + Math.PI / 4;
+    ctx.beginPath();
+    ctx.moveTo(0, 0);
+    ctx.lineTo(Math.cos(a) * minor, Math.sin(a) * minor);
+    ctx.lineTo(Math.cos(a + 0.35) * inner, Math.sin(a + 0.35) * inner);
+    ctx.closePath();
+    ctx.fillStyle = ink;
+    ctx.fill();
+  }
+
+  // 4 cardinal points (North highlighted)
+  for (let i = 0; i < 4; i++) {
+    const a = (i * Math.PI) / 2 - Math.PI / 2;
+    ctx.beginPath();
+    ctx.moveTo(0, 0);
+    ctx.lineTo(Math.cos(a) * radius, Math.sin(a) * radius);
+    ctx.lineTo(Math.cos(a + 0.25) * inner * 1.4, Math.sin(a + 0.25) * inner * 1.4);
+    ctx.closePath();
+    ctx.fillStyle = i === 0 ? accent : ink;
+    ctx.fill();
+
+    ctx.beginPath();
+    ctx.moveTo(0, 0);
+    ctx.lineTo(Math.cos(a) * radius, Math.sin(a) * radius);
+    ctx.lineTo(Math.cos(a - 0.25) * inner * 1.4, Math.sin(a - 0.25) * inner * 1.4);
+    ctx.closePath();
+    ctx.strokeStyle = i === 0 ? accent : ink;
+    ctx.lineWidth = 0.9 * scaleFactor;
+    ctx.stroke();
+  }
+
+  // 'N' label
+  ctx.fillStyle = accent;
+  ctx.font = `700 ${Math.round(9 * scaleFactor)}px Inter, sans-serif`;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'bottom';
+  ctx.fillText('N', 0, -radius - 2 * scaleFactor);
+  ctx.restore();
+}
+
+function drawProfileTransectOverlay(
+  ctx: CanvasRenderingContext2D,
+  line: ProfileLine,
+  ox: number,
+  oy: number,
+  drawW: number,
+  drawH: number,
+  scaleFactor: number
+) {
+  const x0 = ox + line.x0 * drawW;
+  const y0 = oy + line.y0 * drawH;
+  const x1 = ox + line.x1 * drawW;
+  const y1 = oy + line.y1 * drawH;
+
+  ctx.save();
+  // Dark halo + dashed amber transect line
+  ctx.strokeStyle = 'rgba(15, 23, 42, 0.85)';
+  ctx.lineWidth = 4 * scaleFactor;
+  ctx.beginPath();
+  ctx.moveTo(x0, y0);
+  ctx.lineTo(x1, y1);
+  ctx.stroke();
+
+  ctx.strokeStyle = '#fbbf24';
+  ctx.lineWidth = 2 * scaleFactor;
+  ctx.setLineDash([6 * scaleFactor, 4 * scaleFactor]);
+  ctx.beginPath();
+  ctx.moveTo(x0, y0);
+  ctx.lineTo(x1, y1);
+  ctx.stroke();
+  ctx.setLineDash([]);
+
+  // Endpoints A and B
+  const pts: Array<[number, number, string]> = [
+    [x0, y0, 'A'],
+    [x1, y1, 'B'],
+  ];
+  for (const [px, py, lbl] of pts) {
+    ctx.beginPath();
+    ctx.arc(px, py, 7.5 * scaleFactor, 0, Math.PI * 2);
+    ctx.fillStyle = '#fbbf24';
+    ctx.fill();
+    ctx.strokeStyle = '#0f172a';
+    ctx.lineWidth = 1.6 * scaleFactor;
+    ctx.stroke();
+
+    ctx.fillStyle = '#0f172a';
+    ctx.font = `700 ${Math.round(9.5 * scaleFactor)}px Inter, sans-serif`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(lbl, px, py + 0.5 * scaleFactor);
+  }
+  ctx.restore();
 }

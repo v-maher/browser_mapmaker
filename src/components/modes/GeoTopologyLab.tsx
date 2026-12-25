@@ -6,6 +6,8 @@ import {
   Maximize2,
   PaintBucket,
   FileCode2,
+  Copy,
+  Check,
 } from 'lucide-react';
 import {
   computeBorderHops,
@@ -45,6 +47,7 @@ export function GeoTopologyLab() {
   // Custom click-to-color map state
   const [brushColor, setBrushColor] = useState<string>('#10b981');
   const [customColors, setCustomColors] = useState<Record<number, string>>({});
+  const [copied, setCopied] = useState<boolean>(false);
 
   const svgRef = useRef<SVGSVGElement | null>(null);
 
@@ -140,6 +143,32 @@ export function GeoTopologyLab() {
       link.download = `mapinasnap_${tool}.png`;
       link.href = c.toDataURL('image/png');
       link.click();
+    };
+    img.src = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svgStr)}`;
+  };
+
+  const handleCopyPNG = () => {
+    if (!svgRef.current) return;
+    const svgStr = new XMLSerializer().serializeToString(svgRef.current);
+    const img = new Image();
+    img.onload = () => {
+      const c = document.createElement('canvas');
+      c.width = width * 2;
+      c.height = height * 2;
+      const ctx = c.getContext('2d')!;
+      ctx.scale(2, 2);
+      ctx.drawImage(img, 0, 0);
+      c.toBlob(async (blob) => {
+        if (blob && navigator.clipboard && 'ClipboardItem' in window) {
+          try {
+            await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]);
+            setCopied(true);
+            setTimeout(() => setCopied(false), 1800);
+          } catch {
+            // ignore
+          }
+        }
+      }, 'image/png');
     };
     img.src = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svgStr)}`;
   };
@@ -349,6 +378,13 @@ export function GeoTopologyLab() {
             >
               <Download className="w-3.5 h-3.5" />
               Export HD PNG
+            </button>
+            <button
+              onClick={handleCopyPNG}
+              className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-medium text-slate-200 cursor-pointer"
+            >
+              {copied ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5 text-slate-300" />}
+              {copied ? 'Copied' : 'Copy'}
             </button>
             <button
               onClick={handleExportSVG}

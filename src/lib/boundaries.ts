@@ -216,19 +216,275 @@ export interface NominatimResult {
   display_name: string;
   lat: string;
   lon: string;
+  category?: string;
+  type?: string;
+  importance?: number;
   boundingbox: [string, string, string, string]; // [south, north, west, east]
   geojson?: Polygon | MultiPolygon;
 }
 
+interface ContinentDef {
+  id: string;
+  name: string;
+  aliases: string[];
+  clipBBox: BBox; // [west, south, east, north] to exclude far-flung overseas territories & antimeridian wraps
+  countries: Set<string>;
+  cities: CityMarker[];
+}
+
+const CONTINENT_DEFS: ContinentDef[] = [
+  {
+    id: 'continent-africa',
+    name: 'Africa',
+    aliases: ['africa'],
+    clipBBox: [-26, -36, 52, 38],
+    countries: new Set([
+      'Algeria','Angola','Benin','Botswana','Burkina Faso','Burundi','Cabo Verde','Cameroon',
+      'Central African Rep.','Chad','Comoros','Congo','Dem. Rep. Congo',"Côte d'Ivoire",'Djibouti',
+      'Egypt','Eq. Guinea','Eritrea','eSwatini','Ethiopia','Gabon','Gambia','Ghana','Guinea',
+      'Guinea-Bissau','Kenya','Lesotho','Liberia','Libya','Madagascar','Malawi','Mali','Mauritania',
+      'Mauritius','Morocco','Mozambique','Namibia','Niger','Nigeria','Rwanda','São Tomé and Principe',
+      'Senegal','Seychelles','Sierra Leone','Somalia','Somaliland','South Africa','S. Sudan','Sudan',
+      'Tanzania','Togo','Tunisia','Uganda','W. Sahara','Zambia','Zimbabwe',
+    ]),
+    cities: [
+      { name: 'Cairo', lon: 31.2357, lat: 30.0444 },
+      { name: 'Lagos', lon: 3.3792, lat: 6.5244 },
+      { name: 'Nairobi', lon: 36.8219, lat: -1.2921 },
+      { name: 'Cape Town', lon: 18.4241, lat: -33.9249 },
+      { name: 'Kilimanjaro', lon: 37.3556, lat: -3.0674 },
+    ],
+  },
+  {
+    id: 'continent-south-america',
+    name: 'South America',
+    aliases: ['south america', 's america'],
+    clipBBox: [-82, -56, -34, 13],
+    countries: new Set([
+      'Argentina','Bolivia','Brazil','Chile','Colombia','Ecuador','Falkland Is.','Guyana',
+      'Paraguay','Peru','Suriname','Uruguay','Venezuela','France',
+    ]),
+    cities: [
+      { name: 'São Paulo', lon: -46.6333, lat: -23.5505 },
+      { name: 'Buenos Aires', lon: -58.3816, lat: -34.6037 },
+      { name: 'Lima', lon: -77.0428, lat: -12.0464 },
+      { name: 'Bogotá', lon: -74.0721, lat: 4.711 },
+      { name: 'Aconcagua', lon: -70.0109, lat: -32.6532 },
+    ],
+  },
+  {
+    id: 'continent-north-america',
+    name: 'North America',
+    aliases: ['north america', 'n america'],
+    clipBBox: [-168, 7, -52, 84],
+    countries: new Set([
+      'Canada','United States of America','Mexico','Guatemala','Belize','Honduras','El Salvador',
+      'Nicaragua','Costa Rica','Panama','Cuba','Jamaica','Haiti','Dominican Rep.','Bahamas',
+      'Puerto Rico','Greenland','Trinidad and Tobago',
+    ]),
+    cities: [
+      { name: 'New York', lon: -74.006, lat: 40.7128 },
+      { name: 'Mexico City', lon: -99.1332, lat: 19.4326 },
+      { name: 'Los Angeles', lon: -118.2437, lat: 34.0522 },
+      { name: 'Toronto', lon: -79.3832, lat: 43.6532 },
+      { name: 'Denali', lon: -151.0074, lat: 63.0692 },
+    ],
+  },
+  {
+    id: 'continent-europe',
+    name: 'Europe',
+    aliases: ['europe'],
+    clipBBox: [-25, 34, 48, 72],
+    countries: new Set([
+      'Albania','Andorra','Austria','Belarus','Belgium','Bosnia and Herz.','Bulgaria','Croatia',
+      'Czechia','Denmark','Estonia','Finland','France','Germany','Greece','Hungary','Iceland',
+      'Ireland','Italy','Kosovo','Latvia','Liechtenstein','Lithuania','Luxembourg','Macedonia',
+      'Malta','Moldova','Monaco','Montenegro','Netherlands','Norway','Poland','Portugal','Romania',
+      'Russia','San Marino','Serbia','Slovakia','Slovenia','Spain','Sweden','Switzerland','Ukraine',
+      'United Kingdom',
+    ]),
+    cities: [
+      { name: 'London', lon: -0.1276, lat: 51.5072 },
+      { name: 'Paris', lon: 2.3522, lat: 48.8566 },
+      { name: 'Berlin', lon: 13.405, lat: 52.52 },
+      { name: 'Rome', lon: 12.4964, lat: 41.9028 },
+      { name: 'Mont Blanc', lon: 6.8652, lat: 45.8326 },
+    ],
+  },
+  {
+    id: 'continent-asia',
+    name: 'Asia',
+    aliases: ['asia'],
+    clipBBox: [25, -11, 150, 78],
+    countries: new Set([
+      'Afghanistan','Armenia','Azerbaijan','Bahrain','Bangladesh','Bhutan','Brunei','Cambodia',
+      'China','Cyprus','Georgia','India','Indonesia','Iran','Iraq','Israel','Japan','Jordan',
+      'Kazakhstan','Kuwait','Kyrgyzstan','Laos','Lebanon','Malaysia','Maldives','Mongolia',
+      'Myanmar','Nepal','North Korea','Oman','Pakistan','Palestine','Philippines','Qatar','Russia',
+      'Saudi Arabia','Singapore','South Korea','Sri Lanka','Syria','Taiwan','Tajikistan','Thailand',
+      'Timor-Leste','Turkey','Turkmenistan','United Arab Emirates','Uzbekistan','Vietnam','Yemen',
+    ]),
+    cities: [
+      { name: 'Tokyo', lon: 139.6917, lat: 35.6895 },
+      { name: 'New Delhi', lon: 77.209, lat: 28.6139 },
+      { name: 'Beijing', lon: 116.4074, lat: 39.9042 },
+      { name: 'Mt. Everest', lon: 86.925, lat: 27.9881 },
+    ],
+  },
+  {
+    id: 'continent-oceania',
+    name: 'Oceania',
+    aliases: ['oceania', 'australasia'],
+    clipBBox: [112, -48, 179.5, 5],
+    countries: new Set([
+      'Australia','New Zealand','Papua New Guinea','Fiji','Solomon Is.','Vanuatu','New Caledonia',
+    ]),
+    cities: [
+      { name: 'Sydney', lon: 151.2093, lat: -33.8688 },
+      { name: 'Melbourne', lon: 144.9631, lat: -37.8136 },
+      { name: 'Auckland', lon: 174.7633, lat: -36.8485 },
+      { name: 'Aoraki / Mt. Cook', lon: 170.1418, lat: -43.595 },
+    ],
+  },
+  {
+    id: 'continent-antarctica',
+    name: 'Antarctica',
+    aliases: ['antarctica'],
+    clipBBox: [-180, -85, 180, -60],
+    countries: new Set(['Antarctica']),
+    cities: [{ name: 'McMurdo', lon: 166.6667, lat: -77.8419 }],
+  },
+];
+
+function ringInsideClip(ring: number[][], clip: BBox): boolean {
+  let sx = 0;
+  let sy = 0;
+  for (const [lon, lat] of ring) {
+    sx += lon;
+    sy += lat;
+  }
+  const cx = sx / Math.max(1, ring.length);
+  const cy = sy / Math.max(1, ring.length);
+  return cx >= clip[0] && cx <= clip[2] && cy >= clip[1] && cy <= clip[3];
+}
+
+export function getContinentArea(query: string): SelectedArea | null {
+  const q = query.trim().toLowerCase();
+  const def = CONTINENT_DEFS.find((c) => c.aliases.includes(q));
+  if (!def) return null;
+
+  const world = getWorldCountries50m();
+  const polys: number[][][][] = [];
+  let west = Infinity;
+  let south = Infinity;
+  let east = -Infinity;
+  let north = -Infinity;
+
+  for (const reg of world) {
+    if (!def.countries.has(reg.name)) continue;
+    const geom = reg.feature.geometry;
+    const list = geom.type === 'Polygon' ? [geom.coordinates] : geom.coordinates;
+    for (const poly of list) {
+      if (!poly[0] || !ringInsideClip(poly[0], def.clipBBox)) continue;
+      polys.push(poly);
+      for (const [lon, lat] of poly[0]) {
+        if (lon < west) west = lon;
+        if (lon > east) east = lon;
+        if (lat < south) south = lat;
+        if (lat > north) north = lat;
+      }
+    }
+  }
+
+  if (polys.length === 0) return null;
+  const bbox: BBox = [
+    Math.max(-180, west),
+    Math.max(-84, south),
+    Math.min(180, east),
+    Math.min(84, north),
+  ];
+
+  return {
+    id: def.id,
+    name: def.name,
+    kind: 'country',
+    bbox,
+    center: [(bbox[0] + bbox[2]) / 2, (bbox[1] + bbox[3]) / 2],
+    geometry: {
+      type: 'Feature',
+      properties: { name: def.name },
+      geometry: {
+        type: 'MultiPolygon',
+        coordinates: polys,
+      },
+    },
+    cities: def.cities,
+  };
+}
+
+export const SURPRISE_LANDFORMS: string[] = [
+  'Africa',
+  'South America',
+  'Iceland',
+  'Madagascar',
+  'Mount Fuji',
+  'Santorini',
+  'Grand Canyon',
+  'Faroe Islands',
+  'Big Island, Hawaii',
+  'Mount Kilimanjaro',
+  'Corsica',
+  'Tenerife',
+  'New Zealand',
+  'Norway',
+  'Switzerland',
+  'Sicily',
+  'Tasmania',
+  'Madeira',
+  'Crater Lake',
+  'Mount Rainier',
+  'Aruba',
+  'Japan',
+  'Nepal',
+  'Colorado',
+];
+
+const NOISE_POI_CATEGORIES = new Set(['amenity', 'tourism', 'shop', 'office', 'leisure', 'craft']);
+
+function rankNominatimResult(item: NominatimResult): number {
+  const cat = item.category ?? '';
+  const typ = item.type ?? '';
+  let score = item.importance ?? 0;
+  // Strongly prioritize real landforms, peaks, volcanoes, boundaries, and places over schools/lodges
+  if (cat === 'natural' && ['peak', 'volcano', 'mountain_range', 'ridge', 'valley', 'glacier', 'island'].includes(typ)) {
+    score += 3.0;
+  } else if (cat === 'natural' || cat === 'boundary' || cat === 'place') {
+    score += 2.0;
+  } else if (NOISE_POI_CATEGORIES.has(cat)) {
+    score -= 2.5;
+  }
+  return score;
+}
+
 export async function searchPlaceNominatim(query: string): Promise<SelectedArea[]> {
-  const url = `https://nominatim.openstreetmap.org/search?format=jsonv2&polygon_geojson=1&limit=5&q=${encodeURIComponent(
+  // Intercept continent queries locally with bundled full-continent polygons (avoids OSM Point-node 20km box!)
+  const continent = getContinentArea(query);
+  if (continent) return [continent];
+
+  const url = `https://nominatim.openstreetmap.org/search?format=jsonv2&polygon_geojson=1&limit=10&q=${encodeURIComponent(
     query
   )}`;
   const res = await fetch(url, {
     headers: { Accept: 'application/json' },
   });
   if (!res.ok) throw new Error(`Search failed (${res.status})`);
-  const items = (await res.json()) as NominatimResult[];
+  const rawItems = (await res.json()) as NominatimResult[];
+
+  // Filter out schools, hotels, lodges, shops when genuine geographic results exist
+  const geoOnly = rawItems.filter((it) => !NOISE_POI_CATEGORIES.has(it.category ?? ''));
+  const pool = geoOnly.length > 0 ? geoOnly : rawItems;
+  const items = [...pool].sort((a, b) => rankNominatimResult(b) - rankNominatimResult(a)).slice(0, 6);
+
   return items.map((item) => {
     let [south, north, west, east] = item.boundingbox.map(Number);
     const hasPoly =

@@ -14,6 +14,10 @@ import {
   Plus,
   X,
   Loader2,
+  Activity,
+  Copy,
+  Check,
+  Compass,
 } from 'lucide-react';
 import type { CityMarker, DemGrid, DownloadProgress, ResolutionPreset, SelectedArea } from '../../types';
 import { AreaPicker } from '../AreaPicker';
@@ -27,8 +31,10 @@ import {
   exportTerrainSTL,
   exportTerrainSVG,
   renderTerrainToCanvas,
+  sampleElevationProfile,
   type ElevationUnit,
   type LegendStyle,
+  type ProfileLine,
   type TerrainStyle,
 } from '../../lib/terrainRenderer';
 
@@ -71,6 +77,13 @@ export function TerrainStudio({
   const [showCities, setShowCities] = useState<boolean>(true);
   const [showHighestPoint, setShowHighestPoint] = useState<boolean>(false);
   const [showLowestPoint, setShowLowestPoint] = useState<boolean>(false);
+  const [showCompassRose, setShowCompassRose] = useState<boolean>(false);
+  const [showGraticule, setShowGraticule] = useState<boolean>(false);
+  const [showDoubleFrame, setShowDoubleFrame] = useState<boolean>(false);
+  const [sliceMode, setSliceMode] = useState<boolean>(false);
+  const [profileLine, setProfileLine] = useState<ProfileLine | null>(null);
+  const sliceDragRef = useRef<{ x0: number; y0: number } | null>(null);
+  const [copied, setCopied] = useState<boolean>(false);
   const [labelSize, setLabelSize] = useState<number>(11);
   const [cities, setCities] = useState<CityMarker[]>(selectedArea.cities ?? []);
   const [cityQuery, setCityQuery] = useState<string>('');
@@ -102,6 +115,7 @@ export function TerrainStudio({
   useEffect(() => {
     setCustomTitle(selectedArea.name.toUpperCase());
     setCities(selectedArea.cities ?? []);
+    setProfileLine(null);
   }, [selectedArea.id, selectedArea.name, selectedArea.cities]);
 
   const handleAddCity = async (e: React.FormEvent) => {
@@ -176,6 +190,10 @@ export function TerrainStudio({
       showCities,
       showHighestPoint,
       showLowestPoint,
+      showCompassRose,
+      showGraticule,
+      showDoubleFrame,
+      profileLine,
       labelSize,
       showLegend,
       legendStyle,
@@ -205,6 +223,10 @@ export function TerrainStudio({
       showCities,
       showHighestPoint,
       showLowestPoint,
+      showCompassRose,
+      showGraticule,
+      showDoubleFrame,
+      profileLine,
       labelSize,
       showLegend,
       legendStyle,
@@ -220,6 +242,46 @@ export function TerrainStudio({
       cities,
     ]
   );
+
+  const profileData = useMemo(() => {
+    if (!dem || !profileLine) return null;
+    return sampleElevationProfile(dem, profileLine, maskOcean);
+  }, [dem, profileLine, maskOcean]);
+
+  const canvasCoordsToMapNorm = (e: React.MouseEvent<HTMLCanvasElement>): { x: number; y: number } | null => {
+    const canvas = canvasRef.current;
+    if (!canvas || !dem) return null;
+    const rect = canvas.getBoundingClientRect();
+    const cx = ((e.clientX - rect.left) / rect.width) * canvas.width;
+    const cy = ((e.clientY - rect.top) / rect.height) * canvas.height;
+    const uiScale = Math.max(1, dem.width / 720);
+    const padSide = Math.round(28 * uiScale);
+    const ridgeExtra = style === 'ridgeline' ? Math.round(28 * uiScale) : 0;
+    const padTop = Math.round((showTitle ? 64 : 24) * uiScale) + ridgeExtra;
+    const legendExtra = showLegend && legendStyle === 'percentiles' ? Math.round(22 * uiScale) : 0;
+    const padBottom = Math.round((showLegend ? 72 : 24) * uiScale) + legendExtra;
+    const mapW = Math.max(1, canvas.width - padSide * 2);
+    const mapH = Math.max(1, canvas.height - padTop - padBottom);
+    const nx = Math.max(0, Math.min(1, (cx - padSide) / mapW));
+    const ny = Math.max(0, Math.min(1, (cy - padTop) / mapH));
+    return { x: nx, y: ny };
+  };
+
+  const handleCopyPNG = async () => {
+    if (!dem) return;
+    try {
+      const off = document.createElement('canvas');
+      renderTerrainToCanvas(off, dem, currentRenderOpts, undefined, exportScale);
+      const blob = await new Promise<Blob | null>((res) => off.toBlob(res, 'image/png'));
+      if (blob && navigator.clipboard && 'ClipboardItem' in window) {
+        await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]);
+        setCopied(true);
+        setTimeout(() => setCopied(false), 1800);
+      }
+    } catch {
+      // ignore clipboard errors gracefully
+    }
+  };
 
   useEffect(() => {
     if (!dem || !canvasRef.current) return;
@@ -363,10 +425,33 @@ export function TerrainStudio({
         )}
 
         {dem ? (
-          <div className="relative max-w-full max-h-full flex items-center justify-center pb-10">
+          <div className="relative max-w-full max-h-full flex flex-col items-center justify-center pb-10 gap-2">
             <canvas
               ref={canvasRef}
-              className="max-w-full max-h-[calc(100vh-125px)] w-auto h-auto rounded-xl shadow-2xl shadow-black/70 border border-slate-800/80"
+              onMouseDown={(e) => {
+                if (!sliceMode) return;
+                const pt = canvasCoordsToMapNorm(e);
+                if (!pt) return;
+                sliceDragRef.current = { x0: pt.x, y0: pt.y };
+                setProfileLine({ x0: pt.x, y0: pt.y, x1: pt.x, y1: pt.y });
+              }}
+              onMouseMove={(e) => {
+                if (!sliceMode || !sliceDragRef.current) return;
+                const pt = canvasCoordsToMapNorm(e);
+                if (!pt) return;
+                setProfileLine({
+                  x0: sliceDragRef.current.x0,
+                  y0: sliceDragRef.current.y0,
+                  x1: pt.x,
+                  y1: pt.y,
+                });
+              }}
+              onMouseUp={() => {
+                sliceDragRef.current = null;
+              }}
+              className={`max-w-full w-auto h-auto rounded-xl shadow-2xl shadow-black/70 border border-slate-800/80 ${
+                profileData ? 'max-h-[calc(100vh-235px)]' : 'max-h-[calc(100vh-125px)]'
+              } ${sliceMode ? 'cursor-crosshair' : ''}`}
               style={
                 bgColor === 'transparent'
                   ? {
@@ -379,6 +464,64 @@ export function TerrainStudio({
                   : undefined
               }
             />
+
+            {/* Live Elevation Cross-Section Chart */}
+            {profileData && (
+              <div className="w-[min(560px,92%)] rounded-xl bg-slate-900/95 backdrop-blur border border-slate-700/80 px-3 py-2 shadow-xl">
+                <div className="flex items-center justify-between text-[10px] font-mono text-slate-300 mb-1">
+                  <div className="flex items-center gap-3">
+                    <span className="text-amber-300 font-semibold">A → B Profile</span>
+                    <span>
+                      Dist:{' '}
+                      {unit === 'ft'
+                        ? `${(profileData.distanceKm * 0.621371).toFixed(1)} mi`
+                        : `${profileData.distanceKm.toFixed(1)} km`}
+                    </span>
+                    <span className="text-emerald-300">
+                      +{Math.round(profileData.gainMeters * mult).toLocaleString()} {unit}
+                    </span>
+                    <span className="text-sky-300">
+                      −{Math.round(profileData.lossMeters * mult).toLocaleString()} {unit}
+                    </span>
+                    <span className="text-slate-400">
+                      ({Math.round(profileData.minMeters * mult).toLocaleString()}–
+                      {Math.round(profileData.maxMeters * mult).toLocaleString()} {unit})
+                    </span>
+                  </div>
+                  <button
+                    onClick={() => {
+                      setProfileLine(null);
+                      setSliceMode(false);
+                    }}
+                    className="text-slate-400 hover:text-white cursor-pointer"
+                    title="Clear profile slice"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+                <svg viewBox="0 0 500 64" className="w-full h-14 overflow-visible">
+                  {(() => {
+                    const span = Math.max(1, profileData.maxMeters - profileData.minMeters);
+                    const valid = profileData.points.filter((p) => p.elevMeters !== null);
+                    if (valid.length < 2) return null;
+                    const lineD = valid
+                      .map((p, i) => {
+                        const x = (p.t * 500).toFixed(1);
+                        const y = (58 - ((p.elevMeters! - profileData.minMeters) / span) * 50).toFixed(1);
+                        return `${i === 0 ? 'M' : 'L'} ${x} ${y}`;
+                      })
+                      .join(' ');
+                    const areaD = `${lineD} L ${(valid[valid.length - 1].t * 500).toFixed(1)} 62 L ${(valid[0].t * 500).toFixed(1)} 62 Z`;
+                    return (
+                      <>
+                        <path d={areaD} fill="rgba(251, 191, 36, 0.18)" />
+                        <path d={lineD} fill="none" stroke="#fbbf24" strokeWidth="1.8" strokeLinejoin="round" />
+                      </>
+                    );
+                  })()}
+                </svg>
+              </div>
+            )}
           </div>
         ) : (
           <div className="text-center space-y-2 text-slate-400">
@@ -389,13 +532,26 @@ export function TerrainStudio({
           </div>
         )}
 
-        {/* Compact Floating Export Bar */}
+        {/* Compact Floating Export & Profile Bar */}
         {dem && (
-          <div className="absolute bottom-3 left-1/2 -translate-x-1/2 flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-slate-900/95 backdrop-blur border border-slate-700/80 shadow-2xl">
+          <div className="absolute bottom-3 left-1/2 -translate-x-1/2 flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-900/95 backdrop-blur border border-slate-700/80 shadow-2xl whitespace-nowrap max-w-[96%]">
+            <button
+              onClick={() => setSliceMode((v) => !v)}
+              className={`flex items-center gap-1 px-2.5 py-1 rounded-md text-[11px] font-medium border whitespace-nowrap shrink-0 cursor-pointer ${
+                sliceMode
+                  ? 'bg-amber-500/20 border-amber-500/50 text-amber-300'
+                  : 'bg-slate-950 border-slate-800 text-slate-300 hover:bg-slate-800'
+              }`}
+              title="Click & drag a line across the map to measure an elevation cross-section"
+            >
+              <Activity className="w-3 h-3 shrink-0" />
+              <span>{sliceMode ? 'Drag Line...' : 'Slice Profile'}</span>
+            </button>
+            <div className="w-px h-4 bg-slate-800 mx-0.5 shrink-0" />
             <select
               value={exportScale}
               onChange={(e) => setExportScale(Number(e.target.value))}
-              className="px-2 py-1 rounded-md bg-slate-950 border border-slate-800 text-[11px] text-slate-200 font-mono"
+              className="px-2 py-1 rounded-md bg-slate-950 border border-slate-800 text-[11px] text-slate-200 font-mono shrink-0"
             >
               <option value={1}>1× ({dem.width}px)</option>
               <option value={2}>2× HD ({dem.width * 2}px)</option>
@@ -403,24 +559,32 @@ export function TerrainStudio({
             </select>
             <button
               onClick={handleExportPNG}
-              className="flex items-center gap-1 px-2.5 py-1 rounded-md bg-emerald-600 hover:bg-emerald-500 text-[11px] font-semibold text-white cursor-pointer"
+              className="flex items-center gap-1 px-2.5 py-1 rounded-md bg-emerald-600 hover:bg-emerald-500 text-[11px] font-semibold text-white whitespace-nowrap shrink-0 cursor-pointer"
             >
-              <Download className="w-3 h-3" />
-              PNG
+              <Download className="w-3 h-3 shrink-0" />
+              <span>PNG</span>
+            </button>
+            <button
+              onClick={() => void handleCopyPNG()}
+              className="flex items-center gap-1 px-2.5 py-1 rounded-md bg-slate-800 hover:bg-slate-700 text-[11px] font-medium text-slate-200 whitespace-nowrap shrink-0 cursor-pointer"
+              title="Copy PNG directly to clipboard"
+            >
+              {copied ? <Check className="w-3 h-3 text-emerald-400 shrink-0" /> : <Copy className="w-3 h-3 text-slate-300 shrink-0" />}
+              <span>{copied ? 'Copied' : 'Copy'}</span>
             </button>
             <button
               onClick={handleExportSVG}
-              className="flex items-center gap-1 px-2.5 py-1 rounded-md bg-slate-800 hover:bg-slate-700 text-[11px] font-medium text-slate-200 cursor-pointer"
+              className="flex items-center gap-1 px-2.5 py-1 rounded-md bg-slate-800 hover:bg-slate-700 text-[11px] font-medium text-slate-200 whitespace-nowrap shrink-0 cursor-pointer"
             >
-              <FileCode2 className="w-3 h-3 text-sky-400" />
-              SVG
+              <FileCode2 className="w-3 h-3 text-sky-400 shrink-0" />
+              <span>SVG</span>
             </button>
             <button
               onClick={handleExportSTL}
-              className="flex items-center gap-1 px-2.5 py-1 rounded-md bg-slate-800 hover:bg-slate-700 text-[11px] font-medium text-slate-200 cursor-pointer"
+              className="flex items-center gap-1 px-2.5 py-1 rounded-md bg-slate-800 hover:bg-slate-700 text-[11px] font-medium text-slate-200 whitespace-nowrap shrink-0 cursor-pointer"
             >
-              <Box className="w-3 h-3 text-amber-400" />
-              STL
+              <Box className="w-3 h-3 text-amber-400 shrink-0" />
+              <span>STL</span>
             </button>
           </div>
         )}
@@ -654,6 +818,32 @@ export function TerrainStudio({
                 <label className="flex items-center gap-1.5 cursor-pointer">
                   <input type="checkbox" checked={showTitle} onChange={(e) => setShowTitle(e.target.checked)} className="accent-emerald-500" />
                   Title
+                </label>
+                <label className="flex items-center gap-1.5 cursor-pointer">
+                  <input type="checkbox" checked={showCompassRose} onChange={(e) => setShowCompassRose(e.target.checked)} className="accent-amber-400" />
+                  Compass
+                </label>
+                <label className="flex items-center gap-1.5 cursor-pointer">
+                  <input type="checkbox" checked={showGraticule} onChange={(e) => setShowGraticule(e.target.checked)} className="accent-amber-400" />
+                  Lat/Lon Grid
+                </label>
+                <label className="flex items-center gap-1.5 cursor-pointer col-span-2">
+                  <input type="checkbox" checked={showDoubleFrame} onChange={(e) => setShowDoubleFrame(e.target.checked)} className="accent-amber-400" />
+                  Vintage Double Frame
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setBgColor('#f4efe6');
+                      setPaletteId('vintage_atlas');
+                      setShowCompassRose(true);
+                      setShowGraticule(true);
+                      setShowDoubleFrame(true);
+                    }}
+                    className="ml-auto flex items-center gap-1 px-1.5 py-0.5 rounded bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/30 text-[9.5px] font-medium text-amber-300 cursor-pointer"
+                  >
+                    <Compass className="w-2.5 h-2.5" />
+                    Vintage Look
+                  </button>
                 </label>
               </div>
 

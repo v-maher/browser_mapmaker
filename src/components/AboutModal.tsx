@@ -20,7 +20,7 @@ const DATA_SOURCES = [
     title: 'Roads & Waterways (Urban & Waterways)',
     source: 'OpenFreeMap CDN — OpenMapTiles / OpenStreetMap',
     details:
-      'Fetches static PBF vector tiles directly from OpenFreeMap’s global CDN (tiles.openfreemap.org), decoded client-side via @mapbox/vector-tile & pbf to extract highway hierarchy, local streets, rivers, and street-bearing orientation roses.',
+      'Fetches static PBF vector tiles directly from OpenFreeMap’s global CDN (tiles.openfreemap.org), decoded client-side via @mapbox/vector-tile & pbf to extract highway hierarchy, local streets, rivers, single posters, up-to-10-city equal-scale collages, and street-bearing orientation roses.',
   },
   {
     icon: Search,
@@ -28,7 +28,7 @@ const DATA_SOURCES = [
     title: 'Region, Peak & Address Search',
     source: 'OpenStreetMap Nominatim Geocoder',
     details:
-      'Resolves countries, states, provinces, islands, mountains, and street addresses to live OpenStreetMap polygons and exact coordinates. Island maritime polygons are automatically cropped to land coastlines when Mask Ocean is enabled.',
+      'Resolves all 7 continents (via bundled Natural Earth multi-country polygons), countries, states, provinces, islands, mountains (POI-filtered), and street addresses to live OpenStreetMap polygons and exact coordinates. Island maritime polygons are automatically cropped to land coastlines when Mask Ocean is enabled.',
   },
   {
     icon: Globe2,

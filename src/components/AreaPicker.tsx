@@ -7,16 +7,17 @@ import {
   Loader2,
   Maximize2,
   X,
+  Shuffle,
 } from 'lucide-react';
 import type { BBox, SelectedArea } from '../types';
-import { searchPlaceNominatim } from '../lib/boundaries';
+import { searchPlaceNominatim, SURPRISE_LANDFORMS } from '../lib/boundaries';
 
 interface AreaPickerProps {
   selectedArea: SelectedArea;
   onSelectArea: (area: SelectedArea) => void;
 }
 
-const QUICK_PICKS = ['Arizona', 'Austria', 'Aruba', 'Mount Rainier'];
+const QUICK_PICKS = ['Arizona', 'Africa', 'Europe', 'Mount Rainier'];
 
 function createZeroApiStyle(): maplibregl.StyleSpecification {
   return {
@@ -382,8 +383,8 @@ export function AreaPicker({ selectedArea, onSelectArea }: AreaPickerProps) {
         </button>
       </form>
 
-      {/* Quick Starter Chips */}
-      <div className="flex flex-wrap gap-1">
+      {/* Quick Starter Chips + Surprise Me! */}
+      <div className="flex flex-wrap items-center gap-1">
         {QUICK_PICKS.map((place) => (
           <button
             key={place}
@@ -395,6 +396,21 @@ export function AreaPicker({ selectedArea, onSelectArea }: AreaPickerProps) {
             {place}
           </button>
         ))}
+        <button
+          type="button"
+          disabled={searchLoading}
+          onClick={() => {
+            const pick =
+              SURPRISE_LANDFORMS[Math.floor(Math.random() * SURPRISE_LANDFORMS.length)];
+            setSearchQuery(pick);
+            void runSearch(pick, true);
+          }}
+          title="Explore a random dramatic landform or continent"
+          className="ml-auto flex items-center gap-1 px-1.5 py-0.5 rounded bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/30 text-[10px] font-medium text-emerald-300 transition-colors cursor-pointer"
+        >
+          <Shuffle className="w-2.5 h-2.5" />
+          Surprise
+        </button>
       </div>
 
       {searchError && <p className="text-[10px] text-rose-400">{searchError}</p>}
