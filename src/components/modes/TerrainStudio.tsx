@@ -29,6 +29,7 @@ import {
   Type,
   Palette,
   Wand2,
+  RotateCcw,
 } from 'lucide-react';
 import type { CityMarker, DemGrid, DownloadProgress, ResolutionPreset, SelectedArea } from '../../types';
 import { AreaPicker } from '../AreaPicker';
@@ -120,6 +121,7 @@ export function TerrainStudio({
   const [showLegend, setShowLegend] = useState<boolean>(true);
   const [legendStyle, setLegendStyle] = useState<LegendStyle>('round');
   const [showTitle, setShowTitle] = useState<boolean>(true);
+  const [showSubtitle, setShowSubtitle] = useState<boolean>(true);
   const [unit, setUnit] = useState<ElevationUnit>('ft');
   const [bgColor, setBgColor] = useState<string>('#0b1120');
   const [ridgeLines, setRidgeLines] = useState<number>(60);
@@ -128,7 +130,7 @@ export function TerrainStudio({
   const [exportScale, setExportScale] = useState<number>(2);
   const [customTitle, setCustomTitle] = useState<string>(selectedArea.name);
   const [customSubtitle, setCustomSubtitle] = useState<string>('TOPOGRAPHIC RELIEF MAP');
-  const [activeLook, setActiveLook] = useState<string>('swiss');
+  const [activeLook, setActiveLook] = useState<string>('');
 
   // Compact collapsible sections
   const [openLighting, setOpenLighting] = useState<boolean>(false);
@@ -136,6 +138,25 @@ export function TerrainStudio({
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const abortRef = useRef<AbortController | null>(null);
+
+  const resetToDefaultLook = () => {
+    setActiveLook('');
+    setStyle('hypsometric');
+    setPaletteId('swiss_imhof');
+    setSteppedBands(0);
+    setBgColor('#0b1120');
+    setHillshade(true);
+    setSunAzimuth(315);
+    setSunAltitude(20);
+    setVertExag(1.3);
+    setFloodEnabled(false);
+    setShowCompassRose(false);
+    setShowGraticule(false);
+    setShowDoubleFrame(false);
+    setRidgeLines(60);
+    setRidgeAmp(1.2);
+    setContourLevels(14);
+  };
 
   const lookPresets: TerrainLookPreset[] = [
     {
@@ -319,6 +340,7 @@ export function TerrainStudio({
       showLegend,
       legendStyle,
       showTitle,
+      showSubtitle,
       title: customTitle,
       subtitle: customSubtitle,
       unit,
@@ -352,6 +374,7 @@ export function TerrainStudio({
       showLegend,
       legendStyle,
       showTitle,
+      showSubtitle,
       customTitle,
       customSubtitle,
       unit,
@@ -767,29 +790,47 @@ export function TerrainStudio({
                 <Wand2 className="w-3 h-3 text-emerald-400" />
                 <span>Quick Looks</span>
               </div>
-              <button
-                onClick={() => setRightOpen(false)}
-                title="Collapse style panel"
-                className="p-1 rounded-md text-zinc-500 hover:text-zinc-200 hover:bg-white/[0.06] cursor-pointer"
-              >
-                <PanelRightClose className="w-3.5 h-3.5" />
-              </button>
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  onClick={resetToDefaultLook}
+                  title="Reset styling to default"
+                  className="flex items-center gap-1 px-1.5 py-0.5 rounded-md text-[10px] font-medium text-zinc-400 hover:text-zinc-100 hover:bg-white/[0.06] cursor-pointer"
+                >
+                  <RotateCcw className="w-2.5 h-2.5" />
+                  <span>Reset</span>
+                </button>
+                <button
+                  onClick={() => setRightOpen(false)}
+                  title="Collapse style panel"
+                  className="p-1 rounded-md text-zinc-500 hover:text-zinc-200 hover:bg-white/[0.06] cursor-pointer"
+                >
+                  <PanelRightClose className="w-3.5 h-3.5" />
+                </button>
+              </div>
             </div>
             <div className="flex flex-wrap gap-1.5">
-              {lookPresets.map((lp) => (
-                <button
-                  key={lp.id}
-                  onClick={lp.apply}
-                  className={`flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-medium border transition-all cursor-pointer ${
-                    activeLook === lp.id
-                      ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-200'
-                      : 'bg-white/[0.03] border-white/[0.08] text-zinc-300 hover:bg-white/[0.07]'
-                  }`}
-                >
-                  <span className="w-2 h-2 rounded-full shrink-0" style={{ backgroundColor: lp.dot }} />
-                  <span>{lp.label}</span>
-                </button>
-              ))}
+              {lookPresets.map((lp) => {
+                const isActive = activeLook === lp.id;
+                return (
+                  <button
+                    key={lp.id}
+                    onClick={() => {
+                      if (isActive) resetToDefaultLook();
+                      else lp.apply();
+                    }}
+                    title={isActive ? 'Click again to reset to default look' : `Apply ${lp.label} look`}
+                    className={`flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-medium border transition-all cursor-pointer ${
+                      isActive
+                        ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-200'
+                        : 'bg-white/[0.03] border-white/[0.08] text-zinc-300 hover:bg-white/[0.07]'
+                    }`}
+                  >
+                    <span className="w-2 h-2 rounded-full shrink-0" style={{ backgroundColor: lp.dot }} />
+                    <span>{lp.label}</span>
+                  </button>
+                );
+              })}
             </div>
           </div>
 
@@ -1014,18 +1055,17 @@ export function TerrainStudio({
                   <ToggleChip label="Highest Pt" checked={showHighestPoint} onChange={setShowHighestPoint} icon={Triangle} tone="amber" />
                   <ToggleChip label="Lowest Pt" checked={showLowestPoint} onChange={setShowLowestPoint} icon={Triangle} tone="sky" />
                   <ToggleChip label="Title" checked={showTitle} onChange={setShowTitle} icon={Type} />
+                  <ToggleChip label="Subtitle" checked={showSubtitle} onChange={setShowSubtitle} icon={Type} />
                   <ToggleChip label="Colorbar" checked={showLegend} onChange={setShowLegend} icon={Palette} />
                   <ToggleChip label="Compass" checked={showCompassRose} onChange={setShowCompassRose} icon={Compass} tone="amber" />
                   <ToggleChip label="Lat/Lon Grid" checked={showGraticule} onChange={setShowGraticule} icon={Grid3X3} tone="amber" />
-                  <div className="col-span-2">
-                    <ToggleChip
-                      label="Vintage Double Frame"
-                      checked={showDoubleFrame}
-                      onChange={setShowDoubleFrame}
-                      icon={Frame}
-                      tone="amber"
-                    />
-                  </div>
+                  <ToggleChip
+                    label="Double Frame"
+                    checked={showDoubleFrame}
+                    onChange={setShowDoubleFrame}
+                    icon={Frame}
+                    tone="amber"
+                  />
                 </div>
 
                 <SliderInput

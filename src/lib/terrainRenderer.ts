@@ -46,6 +46,7 @@ export interface TerrainRenderOptions {
   showLegend: boolean;
   legendStyle?: LegendStyle;
   showTitle: boolean;
+  showSubtitle?: boolean;
   title: string;
   subtitle: string;
   unit: ElevationUnit;
@@ -287,7 +288,16 @@ export function computeTerrainCanvasLayout(
   demHeight: number,
   opts: Pick<
     TerrainRenderOptions,
-    'style' | 'showTitle' | 'showLegend' | 'legendStyle' | 'showDoubleFrame' | 'showGraticule' | 'showCompassRose'
+    | 'style'
+    | 'showTitle'
+    | 'showSubtitle'
+    | 'title'
+    | 'subtitle'
+    | 'showLegend'
+    | 'legendStyle'
+    | 'showDoubleFrame'
+    | 'showGraticule'
+    | 'showCompassRose'
   >,
   targetSize?: { width: number; height: number },
   scaleFactor = 1
@@ -295,6 +305,11 @@ export function computeTerrainCanvasLayout(
   const s = Math.max(1, scaleFactor);
   const rawMapW = targetSize ? targetSize.width : Math.round(demWidth * s);
   const uiScale = Math.max(s, rawMapW / 720);
+
+  const hasTitle = Boolean(opts.showTitle && opts.title?.trim());
+  const hasSubtitle = Boolean((opts.showSubtitle ?? true) && opts.subtitle?.trim());
+  const headerBase =
+    hasTitle && hasSubtitle ? 64 : hasTitle ? 48 : hasSubtitle ? 42 : 24;
 
   const hasFrameOrGrid = Boolean(opts.showDoubleFrame || opts.showGraticule);
   const frameInset = hasFrameOrGrid ? Math.round(14 * uiScale) : 0;
@@ -308,7 +323,7 @@ export function computeTerrainCanvasLayout(
       : Math.round(28 * uiScale);
 
   const padTop =
-    Math.round((opts.showTitle ? 64 : 24) * uiScale) +
+    Math.round(headerBase * uiScale) +
     ridgeExtraTop +
     (hasFrameOrGrid ? frameInset + Math.round(8 * uiScale) : 0);
 
@@ -370,9 +385,9 @@ export function renderTerrainToCanvas(
   const hasOceanBathymetry = demHasOcean(rawDem);
   const hasVectorWater = Boolean(rawDem.waterMask);
   const effectiveMaskWater = Boolean(opts.maskOcean && (hasVectorWater || hasOceanBathymetry));
-  const { dem, isMaritime } = effectiveMaskWater
+  const { dem } = effectiveMaskWater
     ? cropMaritimeDemIfNeeded(rawDem, hasOceanBathymetry)
-    : { dem: rawDem, isMaritime: false };
+    : { dem: rawDem };
 
   const layout = computeTerrainCanvasLayout(dem.width, dem.height, opts, targetSize, scaleFactor);
   const { uiScale, mapX, mapY, mapW, mapH, frameX, frameY, frameW, frameH, canvasW, canvasH } = layout;
@@ -439,9 +454,10 @@ export function renderTerrainToCanvas(
     renderContoursLayer(ctx, dem, renderOpts, mapX, mapY, mapW, mapH, vmin, vmax, uiScale, hasOceanBathymetry);
   }
 
-  // Draw crisp GeoJSON boundary border (suppressed in ridgeline mode and maritime-cropped islands;
-  // when Mask Water is active, offshore/lake water segments are clipped so only land borders draw)
-  if (renderOpts.showBorder && renderOpts.geometry && renderOpts.style !== 'ridgeline' && !isMaritime) {
+  // Draw crisp continuous boundary border (suppressed in ridgeline mode;
+  // when Mask Water is active, traces the exact visible land silhouette so borders
+  // wrap continuously around inland edges, coastlines, harbors, and Great Lakes with zero gaps)
+  if (renderOpts.showBorder && renderOpts.geometry && renderOpts.style !== 'ridgeline') {
     drawBoundaryOverlay(
       ctx,
       renderOpts.geometry,
@@ -478,19 +494,25 @@ export function renderTerrainToCanvas(
     drawExtremaOverlay(ctx, dem, renderOpts, mapX, mapY, mapW, mapH, uiScale, baseLabelSize);
   }
 
-  // Draw Title & Subtitle
-  if (renderOpts.showTitle && renderOpts.title) {
+  // Draw Title & Subtitle independently
+  const hasTitle = Boolean(renderOpts.showTitle && renderOpts.title?.trim());
+  const hasSubtitle = Boolean((renderOpts.showSubtitle ?? true) && renderOpts.subtitle?.trim());
+  if (hasTitle || hasSubtitle) {
     const isLightBg = isColorLight(renderOpts.bgColor);
-    ctx.fillStyle = isLightBg ? '#0f172a' : '#f8fafc';
-    ctx.font = `700 ${Math.round(22 * uiScale)}px Inter, sans-serif`;
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.fillText(renderOpts.title, canvas.width / 2, Math.round(26 * uiScale));
 
-    if (renderOpts.subtitle) {
+    if (hasTitle) {
+      ctx.fillStyle = isLightBg ? '#0f172a' : '#f8fafc';
+      ctx.font = `700 ${Math.round(22 * uiScale)}px Inter, sans-serif`;
+      ctx.fillText(renderOpts.title.trim(), canvas.width / 2, Math.round(26 * uiScale));
+    }
+
+    if (hasSubtitle) {
       ctx.fillStyle = isLightBg ? '#475569' : '#94a3b8';
       ctx.font = `500 ${Math.round(12 * uiScale)}px "JetBrains Mono", monospace`;
-      ctx.fillText(renderOpts.subtitle, canvas.width / 2, Math.round(46 * uiScale));
+      const subY = hasTitle ? Math.round(46 * uiScale) : Math.round(24 * uiScale);
+      ctx.fillText(renderOpts.subtitle.trim(), canvas.width / 2, subY);
     }
   }
 
@@ -758,6 +780,54 @@ function drawBoundaryOverlay(
   clipToLand = false,
   fallbackOcean = false
 ) {
+  ctx.save();
+  ctx.strokeStyle = isColorLight(bgColor) ? 'rgba(15, 23, 42, 0.85)' : 'rgba(248, 250, 252, 0.85)';
+  ctx.lineWidth = 1.4 * scaleFactor;
+  ctx.lineJoin = 'round';
+  ctx.lineCap = 'round';
+  ctx.beginPath();
+
+  if (clipToLand) {
+    // Trace the exact visible land silhouette (padded by 1px of 0s so edges touching the bbox close cleanly)
+    const w = dem.width;
+    const h = dem.height;
+    const gw = w + 2;
+    const gh = h + 2;
+    const grid = new Array<number>(gw * gh).fill(0);
+
+    for (let y = 0; y < h; y++) {
+      const srcRow = y * w;
+      const dstRow = (y + 1) * gw + 1;
+      for (let x = 0; x < w; x++) {
+        const idx = srcRow + x;
+        const v = dem.elevations[idx];
+        if (!Number.isNaN(v) && !isWaterAt(dem, idx, fallbackOcean)) {
+          grid[dstRow + x] = 1;
+        }
+      }
+    }
+
+    const polys = contours().size([gw, gh]).thresholds([0.5])(grid);
+    for (const mp of polys) {
+      for (const poly of mp.coordinates) {
+        // Stroke ONLY the exterior landmass ring (poly[0]); skip interior holes (poly[1..])
+        // so inland lakes, reservoirs, and rivers don't get borders drawn around them.
+        const outerRing = poly[0];
+        if (!outerRing || outerRing.length < 10) continue;
+        outerRing.forEach(([px, py], i) => {
+          const rx = ox + Math.max(0, Math.min(1, (px - 1) / w)) * drawW;
+          const ry = oy + Math.max(0, Math.min(1, (py - 1) / h)) * drawH;
+          if (i === 0) ctx.moveTo(rx, ry);
+          else ctx.lineTo(rx, ry);
+        });
+        ctx.closePath();
+      }
+    }
+    ctx.stroke();
+    ctx.restore();
+    return;
+  }
+
   const [west, south, east, north] = dem.bbox;
   const mercN = latToMercatorY(north);
   const mercS = latToMercatorY(south);
@@ -767,50 +837,15 @@ function drawBoundaryOverlay(
   const projX = (lon: number) => ox + ((lon - west) / spanX) * drawW;
   const projY = (lat: number) => oy + ((latToMercatorY(lat) - mercN) / mercSpanY) * drawH;
 
-  const isOnLand = (lon: number, lat: number): boolean => {
-    if (!clipToLand) return true;
-    const gx = Math.round(((lon - west) / spanX) * (dem.width - 1));
-    const gy = Math.round(((latToMercatorY(lat) - mercN) / mercSpanY) * (dem.height - 1));
-    // Check 3x3 neighborhood on DEM so land borders stay crisp while Lake Erie / NY Harbor / offshore lines drop
-    for (let dy = -1; dy <= 1; dy++) {
-      const py = gy + dy;
-      if (py < 0 || py >= dem.height) continue;
-      for (let dx = -1; dx <= 1; dx++) {
-        const px = gx + dx;
-        if (px < 0 || px >= dem.width) continue;
-        const idx = py * dem.width + px;
-        const v = dem.elevations[idx];
-        if (!Number.isNaN(v) && !isWaterAt(dem, idx, fallbackOcean)) return true;
-      }
-    }
-    return false;
-  };
-
-  ctx.save();
-  ctx.strokeStyle = isColorLight(bgColor) ? 'rgba(15, 23, 42, 0.85)' : 'rgba(248, 250, 252, 0.85)';
-  ctx.lineWidth = 1.4 * scaleFactor;
-  ctx.beginPath();
-
   const trace = (rings: number[][][]) => {
     for (const ring of rings) {
-      if (!clipToLand) {
-        ring.forEach(([lon, lat], i) => {
-          const x = projX(lon);
-          const y = projY(lat);
-          if (i === 0) ctx.moveTo(x, y);
-          else ctx.lineTo(x, y);
-        });
-        ctx.closePath();
-      } else {
-        for (let i = 0; i < ring.length - 1; i++) {
-          const [lon1, lat1] = ring[i];
-          const [lon2, lat2] = ring[i + 1];
-          if (isOnLand(lon1, lat1) || isOnLand(lon2, lat2)) {
-            ctx.moveTo(projX(lon1), projY(lat1));
-            ctx.lineTo(projX(lon2), projY(lat2));
-          }
-        }
-      }
+      ring.forEach(([lon, lat], i) => {
+        const x = projX(lon);
+        const y = projY(lat);
+        if (i === 0) ctx.moveTo(x, y);
+        else ctx.lineTo(x, y);
+      });
+      ctx.closePath();
     }
   };
 

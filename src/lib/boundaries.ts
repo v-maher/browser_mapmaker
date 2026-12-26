@@ -82,54 +82,151 @@ const REGION_CITIES: Record<string, CityMarker[]> = {
   ],
 };
 
-export function computeFeatureBBox(feat: Feature<Polygon | MultiPolygon>): BBox {
-  let west = Infinity;
-  let south = Infinity;
-  let east = -Infinity;
-  let north = -Infinity;
+function bboxOfRing(ring: number[][]): BBox {
+  let w = Infinity;
+  let s = Infinity;
+  let e = -Infinity;
+  let n = -Infinity;
+  for (const [lon, lat] of ring) {
+    if (lon < w) w = lon;
+    if (lon > e) e = lon;
+    if (lat < s) s = lat;
+    if (lat > n) n = lat;
+  }
+  return [w, s, e, n];
+}
 
-  const processRing = (ring: number[][]) => {
-    for (const [lon, lat] of ring) {
-      if (lon < west) west = lon;
-      if (lon > east) east = lon;
-      if (lat < south) south = lat;
-      if (lat > north) north = lat;
-    }
-  };
-
-  if (feat.geometry.type === 'Polygon') {
-    for (const ring of feat.geometry.coordinates) processRing(ring);
-  } else if (feat.geometry.type === 'MultiPolygon') {
-    // Handle antimeridian-crossing countries gracefully by focusing on main landmass if span > 200 deg
-    const allPolys = feat.geometry.coordinates;
-    for (const poly of allPolys) {
-      for (const ring of poly) processRing(ring);
-    }
-    if (east - west > 200) {
-      // Pick the largest polygon in the western or eastern hemisphere
-      let bestPoly = allPolys[0];
-      let bestLen = 0;
-      for (const poly of allPolys) {
-        const len = poly[0]?.length ?? 0;
-        if (len > bestLen) {
-          bestLen = len;
-          bestPoly = poly;
-        }
+function bboxOfPolygons(polys: number[][][][]): BBox {
+  let w = Infinity;
+  let s = Infinity;
+  let e = -Infinity;
+  let n = -Infinity;
+  for (const poly of polys) {
+    for (const ring of poly) {
+      for (const [lon, lat] of ring) {
+        if (lon < w) w = lon;
+        if (lon > e) e = lon;
+        if (lat < s) s = lat;
+        if (lat > n) n = lat;
       }
-      west = Infinity;
-      south = Infinity;
-      east = -Infinity;
-      north = -Infinity;
-      for (const ring of bestPoly) processRing(ring);
+    }
+  }
+  return [
+    Math.max(-180, w),
+    Math.max(-85, s),
+    Math.min(180, e),
+    Math.min(85, n),
+  ];
+}
+
+interface PolygonVariant {
+  label: string;
+  suffixId: string;
+  bbox: BBox;
+  geometry: MultiPolygon;
+}
+
+/**
+ * For MultiPolygon countries/regions that span the antimeridian (±180°) or include
+ * far-flung overseas territories (e.g., United States, France, Russia, UK, Fiji),
+ * build clean antimeridian-safe variants: a tight Mainland/Contiguous option and,
+ * when applicable, a wider All-States / Full-Region option that never wraps 360°.
+ */
+function buildAntimeridianVariants(
+  geom: MultiPolygon,
+  shortName: string
+): PolygonVariant[] | null {
+  const polys = geom.coordinates.filter((p) => p[0] && p[0].length >= 3);
+  if (polys.length <= 1) return null;
+
+  const fullBBox = bboxOfPolygons(polys);
+  const rawSpanX = fullBBox[2] - fullBBox[0];
+  const rawSpanY = fullBBox[3] - fullBBox[1];
+  if (rawSpanX <= 90 && rawSpanY <= 60) return null;
+
+  const meta = polys.map((poly) => {
+    const b = bboxOfRing(poly[0]);
+    const cx = (b[0] + b[2]) / 2;
+    const cy = (b[1] + b[3]) / 2;
+    const approxArea =
+      Math.max(1e-6, b[2] - b[0]) *
+      Math.max(1e-6, b[3] - b[1]) *
+      Math.max(0.15, Math.cos((cy * Math.PI) / 180));
+    return { poly, bbox: b, cx, cy, approxArea };
+  });
+
+  // Largest landmass by approximate spherical area (e.g. Lower 48, Metropolitan France, Mainland Russia)
+  let main = meta[0];
+  for (const m of meta) {
+    if (m.approxArea > main.approxArea) main = m;
+  }
+
+  // 1) Mainland / Contiguous cluster: polygons within a tight buffer of the primary landmass
+  const lonPad = 8;
+  const latPad = 4;
+  const mainlandPolys = meta
+    .filter(
+      (m) =>
+        m.cx >= main.bbox[0] - lonPad &&
+        m.cx <= main.bbox[2] + lonPad &&
+        m.cy >= main.bbox[1] - latPad &&
+        m.cy <= main.bbox[3] + latPad &&
+        m.bbox[2] - m.bbox[0] < 170
+    )
+    .map((m) => m.poly);
+
+  if (mainlandPolys.length === 0) return null;
+  const mainlandBBox = bboxOfPolygons(mainlandPolys);
+
+  // 2) Wider antimeridian-safe cluster on the primary hemisphere (e.g. US Lower 48 + AK + HI, capped at -172°)
+  const isWesternMain = main.cx < 0;
+  const widePolys = meta
+    .filter((m) => {
+      if (m.bbox[2] - m.bbox[0] >= 170) return false;
+      if (isWesternMain) {
+        return m.cx < 0 && m.bbox[0] >= -172 && m.bbox[2] <= Math.min(-30, main.bbox[2] + 15);
+      }
+      return m.cx >= 0 && m.bbox[2] <= 179.5 && Math.abs(m.cx - main.cx) <= 85;
+    })
+    .map((m) => m.poly);
+
+  const isUS = /\bunited states\b|\busa\b/i.test(shortName);
+  const variants: PolygonVariant[] = [
+    {
+      label: isUS ? `${shortName} (Contiguous)` : `${shortName} (Mainland)`,
+      suffixId: 'mainland',
+      bbox: mainlandBBox,
+      geometry: { type: 'MultiPolygon', coordinates: mainlandPolys },
+    },
+  ];
+
+  if (widePolys.length > mainlandPolys.length) {
+    const wideBBox = bboxOfPolygons(widePolys);
+    const spanDiff =
+      wideBBox[2] - wideBBox[0] - (mainlandBBox[2] - mainlandBBox[0]) +
+      (wideBBox[3] - wideBBox[1] - (mainlandBBox[3] - mainlandBBox[1]));
+    if (wideBBox[2] - wideBBox[0] <= 165 && spanDiff > 8) {
+      variants.push({
+        label: isUS ? `${shortName} (All 50 States)` : `${shortName} (Full Region)`,
+        suffixId: 'full',
+        bbox: wideBBox,
+        geometry: { type: 'MultiPolygon', coordinates: widePolys },
+      });
     }
   }
 
-  return [
-    Math.max(-180, west),
-    Math.max(-85, south),
-    Math.min(180, east),
-    Math.min(85, north),
-  ];
+  return variants;
+}
+
+export function computeFeatureBBox(feat: Feature<Polygon | MultiPolygon>): BBox {
+  if (feat.geometry.type === 'Polygon') {
+    return bboxOfPolygons([feat.geometry.coordinates]);
+  }
+  const variants = buildAntimeridianVariants(feat.geometry, '');
+  if (variants && variants.length > 0) {
+    return variants[0].bbox;
+  }
+  return bboxOfPolygons(feat.geometry.coordinates);
 }
 
 let cachedCountries50m: RegionOption[] | null = null;
@@ -485,11 +582,38 @@ export async function searchPlaceNominatim(query: string): Promise<SelectedArea[
   const pool = geoOnly.length > 0 ? geoOnly : rawItems;
   const items = [...pool].sort((a, b) => rankNominatimResult(b) - rankNominatimResult(a)).slice(0, 6);
 
-  return items.map((item) => {
+  const out: SelectedArea[] = [];
+
+  for (const item of items) {
     let [south, north, west, east] = item.boundingbox.map(Number);
     const hasPoly =
       item.geojson &&
       (item.geojson.type === 'Polygon' || item.geojson.type === 'MultiPolygon');
+    const shortName = item.display_name.split(',')[0].trim();
+
+    // Expand wide/antimeridian-crossing MultiPolygons (e.g. United States, France, Russia)
+    // into clean Mainland/Contiguous + All-States/Full-Region choices
+    if (item.geojson && item.geojson.type === 'MultiPolygon') {
+      const variants = buildAntimeridianVariants(item.geojson, shortName);
+      if (variants && variants.length > 0) {
+        for (const v of variants) {
+          out.push({
+            id: `nominatim-${item.place_id}-${v.suffixId}`,
+            name: v.label,
+            kind: 'search' as const,
+            bbox: v.bbox,
+            center: [(v.bbox[0] + v.bbox[2]) / 2, (v.bbox[1] + v.bbox[3]) / 2],
+            geometry: {
+              type: 'Feature',
+              properties: { name: v.label },
+              geometry: v.geometry,
+            },
+            cities: REGION_CITIES[shortName] ?? [],
+          });
+        }
+        continue;
+      }
+    }
 
     // If Nominatim returns a point / mountain peak with a tiny bbox (<0.05°),
     // pad into a crisp 20 km x 20 km topographic square around the summit!
@@ -508,10 +632,9 @@ export async function searchPlaceNominatim(query: string): Promise<SelectedArea[
       }
     }
 
-    const shortName = item.display_name.split(',')[0].trim();
     const cLon = Number(item.lon);
     const cLat = Number(item.lat);
-    return {
+    out.push({
       id: `nominatim-${item.place_id}`,
       name: shortName,
       kind: 'search' as const,
@@ -530,6 +653,8 @@ export async function searchPlaceNominatim(query: string): Promise<SelectedArea[
           }
         : undefined,
       cities: REGION_CITIES[shortName] ?? [],
-    };
-  });
+    });
+  }
+
+  return out;
 }

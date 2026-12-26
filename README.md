@@ -7,16 +7,16 @@ A **100% client-side** browser cartography studio for creating high-resolution t
 ## Studio Modes
 
 ### 1. Terrain Studio
-- **Define Any Region:** Search any **continent** (all 7 continents render full multi-country polygons), country, state, province, island, or mountain via OpenStreetMap Nominatim (with POI filtering so peak searches return the actual mountain in a 20 km × 20 km topographic window), click **Surprise Me** for iconic world landforms, or draw a custom bounding box with live rectangle preview and an expandable precision locator map.
+- **Define Any Region:** Search any **continent** (all 7 continents render full multi-country polygons), country (antimeridian-crossing & overseas-territory countries automatically offer clean choices like *United States (Contiguous)* and *United States (All 50 States)*), state, province, island, or mountain via OpenStreetMap Nominatim (with POI filtering so peak searches return the actual mountain in a 20 km × 20 km topographic window), click **Surprise Me** for iconic world landforms, or draw a custom bounding box with live rectangle preview and an expandable precision locator map.
 - **Accurate Elevation Engine:** Streams AWS Open Data Mapzen Terrarium tiles (`Draft`, `Standard`, `Print` presets with upfront tile/MB/ground-resolution estimates, live progress, cancel, and IndexedDB caching). Decodes tiles 1:1 into `Float32Array` meters, despikes raw `256×256` tiles before resampling, and runs 2-stage `z12` → `z13` multi-cluster peak & valley refinement for consistent elevations across all presets.
-- **OpenFreeMap Vector Water-Masking:** Punches oceans, bays, harbors (e.g., NY Harbor), Great Lakes (e.g., Lake Erie, Lake Ontario), and major rivers cleanly out of terrain masks and border strokes using OpenFreeMap `water` polygons while preserving islands.
+- **OpenFreeMap Vector Water-Masking:** Punches oceans, bays, harbors (e.g., NY Harbor), Great Lakes (e.g., Lake Erie, Lake Ontario), and major rivers cleanly out of terrain masks while tracing continuous, gap-free outer landmass borders (without outlining interior lakes).
 - **Styling, Quick Looks, Atlas Finish & Slicing:**
-  - **One-click Quick Looks:** Instantly switch between *Swiss Relief*, *Vintage Atlas*, *Golden Hour*, *Noir Ridge*, and *Topo Lines* recipes.
+  - **One-click Quick Looks:** Instantly switch between *Swiss Relief*, *Vintage Atlas*, *Golden Hour*, *Noir Ridge*, and *Topo Lines* recipes—click an active look again or hit **Reset** to return to default.
   - **24 curated cartographic palettes** + customizable stepped elevation bands (`Auto` or `2–16` bands).
   - **3 render modes:** Shaded Relief (with Golden Hour preset & flood/water-level slider), latitude-aligned Joy Division Ridgelines, and Topographic Contours.
   - **Vintage Atlas Finish:** Toggleable **Compass Rose** (placed cleanly in the footer margin), **Lat/Lon Graticule** (grid lines behind terrain with exterior tick marks and degree labels), and an inset **Double Frame** border that never intersects the map.
   - **Elevation Profile Slicer:** Draw any transect line directly across the map to inspect a live elevation cross-section chart with total distance, vertical relief, climb, and descent.
-  - **Poster & Labels:** Editable title/subtitle, custom city & landmark search, adjustable label size (`7–24 px`), toggleable **Highest Pt** (`▲`) and **Lowest Pt** (`▼`) markers, and two colorbar modes (**Round Ticks** and **10/50/90% Land-Area Percentiles + Elevation Histogram**).
+  - **Poster & Labels:** Independently toggleable & editable title and subtitle, custom city & landmark search, adjustable label size (`7–24 px`), toggleable **Highest Pt** (`▲`) and **Lowest Pt** (`▼`) markers, and two colorbar modes (**Round Ticks** and **10/50/90% Land-Area Percentiles + Elevation Histogram**).
   - **Exports:** `1× / 2× HD / 4× Print` PNG (including **transparent background**), **Copy PNG to Clipboard**, Vector SVG, and 3D-printable STL.
 
 ### 2. Data Map (CSV / TSV / JSON)
