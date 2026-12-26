@@ -9,6 +9,10 @@ import {
   ClipboardPaste,
   Copy,
   Check,
+  PanelLeftClose,
+  PanelLeftOpen,
+  ChevronDown,
+  ChevronUp,
 } from 'lucide-react';
 import { getWorldTopologyGraph, type CountryNode } from '../../lib/topologyEngine';
 import {
@@ -18,10 +22,16 @@ import {
 } from '../../lib/csvParser';
 import { COLOR_PALETTES, getPaletteCssGradient, getPaletteLUT } from '../../lib/colormaps';
 import { SliderInput } from '../SliderInput';
+import { CanvasStage } from '../CanvasStage';
+import { useToast } from '../Toast';
 
 export function DataMapStudio() {
+  const { showToast } = useToast();
   const nodes = useMemo(() => getWorldTopologyGraph(), []);
 
+  const [leftOpen, setLeftOpen] = useState(true);
+  const [draggingFile, setDraggingFile] = useState(false);
+  const [showAllUnmatched, setShowAllUnmatched] = useState(false);
   const [rawText, setRawText] = useState<string>(SAMPLE_RENEWABLES_CSV);
   const [showPaste, setShowPaste] = useState<boolean>(false);
   const [countryCol, setCountryCol] = useState<string>('Country');
@@ -106,6 +116,7 @@ export function DataMapStudio() {
           setMapTitle(guessVal.replace(/[_-]+/g, ' ').toUpperCase());
           setUnitSuffix('');
         }
+        showToast(`Loaded "${file.name}"`);
       } catch {
         // handled by memo
       }
@@ -123,6 +134,7 @@ export function DataMapStudio() {
     link.href = url;
     link.click();
     URL.revokeObjectURL(url);
+    showToast('Exported Vector SVG');
   };
 
   const handleExportPNG = () => {
@@ -140,6 +152,7 @@ export function DataMapStudio() {
       link.download = `mapinasnap_datamap_hd.png`;
       link.href = c.toDataURL('image/png');
       link.click();
+      showToast('Exported HD PNG');
     };
     img.src = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svgStr)}`;
   };
@@ -160,9 +173,10 @@ export function DataMapStudio() {
           try {
             await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]);
             setCopied(true);
+            showToast('Copied PNG to clipboard');
             setTimeout(() => setCopied(false), 1800);
           } catch {
-            // ignore
+            showToast('Clipboard copy failed', 'warn');
           }
         }
       }, 'image/png');
@@ -175,28 +189,67 @@ export function DataMapStudio() {
   const activePalette = COLOR_PALETTES.find((p) => p.id === paletteId) ?? COLOR_PALETTES[0];
 
   return (
-    <div className="flex-1 flex min-h-0 overflow-hidden">
-      {/* LEFT SIDEBAR: Compact Upload, Columns & Styling */}
-      <aside className="w-72 shrink-0 border-r border-slate-800/90 bg-slate-900/60 overflow-y-auto p-3 space-y-3">
+    <div
+      className="flex-1 flex min-h-0 overflow-hidden relative"
+      onDragOver={(e) => {
+        e.preventDefault();
+        setDraggingFile(true);
+      }}
+      onDragLeave={(e) => {
+        if (e.currentTarget === e.target) setDraggingFile(false);
+      }}
+      onDrop={(e) => {
+        e.preventDefault();
+        setDraggingFile(false);
+        const file = e.dataTransfer.files?.[0];
+        if (file) handleFileUpload(file);
+      }}
+    >
+      {/* Drag-and-Drop Overlay */}
+      {draggingFile && (
+        <div className="absolute inset-0 z-40 bg-[#07090e]/85 backdrop-blur-sm flex items-center justify-center p-6 pointer-events-none">
+          <div className="px-8 py-6 rounded-2xl border-2 border-dashed border-emerald-400/70 bg-emerald-500/10 text-center space-y-2">
+            <Upload className="w-8 h-8 text-emerald-400 mx-auto" />
+            <div className="font-display font-semibold text-sm text-emerald-200">
+              Drop CSV, TSV, or JSON file to plot
+            </div>
+            <div className="text-xs text-zinc-400">Parsed 100% locally in your browser</div>
+          </div>
+        </div>
+      )}
+
+      {/* LEFT SIDEBAR: Upload, Columns & Styling */}
+      {leftOpen && (
+      <aside className="w-74 shrink-0 border-r studio-panel overflow-y-auto p-3.5 space-y-3.5">
         {/* Upload / Paste */}
-        <div className="space-y-1.5">
+        <div className="space-y-2">
           <div className="flex items-center justify-between">
-            <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+            <span className="text-[10.5px] font-semibold uppercase tracking-wider text-zinc-400">
               1. Dataset (CSV / TSV / JSON)
             </span>
-            <button
-              onClick={() => {
-                setRawText(SAMPLE_RENEWABLES_CSV);
-                setCountryCol('Country');
-                setValueCol('Renewable_Pct');
-                setMapTitle('RENEWABLE ELECTRICITY SHARE');
-                setUnitSuffix('%');
-              }}
-              className="flex items-center gap-1 text-[10px] text-emerald-300 hover:text-emerald-200 cursor-pointer"
-            >
-              <Sparkles className="w-2.5 h-2.5" />
-              Sample
-            </button>
+            <div className="flex items-center gap-1.5">
+              <button
+                onClick={() => {
+                  setRawText(SAMPLE_RENEWABLES_CSV);
+                  setCountryCol('Country');
+                  setValueCol('Renewable_Pct');
+                  setMapTitle('RENEWABLE ELECTRICITY SHARE');
+                  setUnitSuffix('%');
+                  showToast('Loaded sample dataset', 'info');
+                }}
+                className="flex items-center gap-1 text-[10.5px] text-emerald-300 hover:text-emerald-200 cursor-pointer"
+              >
+                <Sparkles className="w-3 h-3" />
+                Sample
+              </button>
+              <button
+                onClick={() => setLeftOpen(false)}
+                title="Collapse sidebar"
+                className="p-1 rounded-md text-zinc-500 hover:text-zinc-200 hover:bg-white/[0.06] cursor-pointer"
+              >
+                <PanelLeftClose className="w-3.5 h-3.5" />
+              </button>
+            </div>
           </div>
 
           <input
@@ -255,12 +308,28 @@ export function DataMapStudio() {
           </div>
 
           {matched.unmatched.length > 0 && (
-            <div className="p-1.5 rounded bg-amber-500/10 border border-amber-500/25 text-[10px] text-amber-200 flex items-start gap-1.5">
-              <AlertCircle className="w-3 h-3 shrink-0 mt-0.5" />
-              <span className="truncate">
-                Unmatched: {matched.unmatched.slice(0, 4).join(', ')}
-                {matched.unmatched.length > 4 ? ` +${matched.unmatched.length - 4}` : ''}
-              </span>
+            <div className="p-2 rounded-xl bg-amber-500/10 border border-amber-500/25 text-[10.5px] text-amber-200 space-y-1">
+              <button
+                type="button"
+                onClick={() => setShowAllUnmatched((v) => !v)}
+                className="w-full flex items-center justify-between gap-1.5 text-left cursor-pointer"
+              >
+                <span className="flex items-center gap-1.5 truncate">
+                  <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+                  <span>{matched.unmatched.length} unmatched row{matched.unmatched.length === 1 ? '' : 's'}</span>
+                </span>
+                {showAllUnmatched ? <ChevronUp className="w-3 h-3 shrink-0" /> : <ChevronDown className="w-3 h-3 shrink-0" />}
+              </button>
+              {showAllUnmatched ? (
+                <div className="text-[10px] text-amber-100/80 leading-relaxed max-h-24 overflow-y-auto pt-1 border-t border-amber-500/20">
+                  {matched.unmatched.join(', ')}
+                </div>
+              ) : (
+                <div className="text-[10px] text-amber-200/80 truncate">
+                  {matched.unmatched.slice(0, 4).join(', ')}
+                  {matched.unmatched.length > 4 ? ` +${matched.unmatched.length - 4}` : ''}
+                </div>
+              )}
             </div>
           )}
         </div>
@@ -356,14 +425,26 @@ export function DataMapStudio() {
           />
         </div>
       </aside>
+      )}
 
       {/* MAIN WORLD DATA MAP */}
       <main className="flex-1 relative studio-canvas-bg flex flex-col items-center justify-center p-4 overflow-hidden">
+        {!leftOpen && (
+          <button
+            onClick={() => setLeftOpen(true)}
+            title="Show Dataset Controls"
+            className="absolute top-3 left-3 z-20 studio-dock px-2.5 py-1.5 rounded-xl flex items-center gap-1.5 text-[11px] font-medium text-zinc-300 hover:text-white cursor-pointer"
+          >
+            <PanelLeftOpen className="w-3.5 h-3.5 text-emerald-400" />
+            <span>Dataset</span>
+          </button>
+        )}
+
         {/* Hover Tooltip Bar */}
-        <div className="absolute top-3 left-1/2 -translate-x-1/2 z-20 px-3.5 py-1.5 rounded-lg bg-slate-900/95 backdrop-blur border border-slate-800 shadow-xl flex items-center gap-3 text-xs">
+        <div className="absolute top-3 left-1/2 -translate-x-1/2 z-20 studio-dock px-3.5 py-1.5 rounded-xl flex items-center gap-3 text-xs">
           {hoveredNode ? (
             <>
-              <span className="font-semibold text-slate-100">{hoveredNode.name}</span>
+              <span className="font-semibold text-zinc-100">{hoveredNode.name}</span>
               <span className="font-mono text-emerald-300">
                 {hoveredVal !== undefined
                   ? `${hoveredVal.toLocaleString()}${unitSuffix}`
@@ -371,61 +452,67 @@ export function DataMapStudio() {
               </span>
             </>
           ) : (
-            <span className="text-slate-400">
-              Hover any country to inspect values • Supports CSV, TSV &amp; JSON
+            <span className="text-zinc-400">
+              Hover any country • Drop CSV, TSV or JSON anywhere
             </span>
           )}
         </div>
 
-        <svg
-          ref={svgRef}
-          viewBox={`0 0 ${width} ${height}`}
-          onMouseLeave={() => setHoveredIdx(null)}
-          className="w-full max-w-5xl max-h-[calc(100vh-145px)] rounded-xl border border-slate-800 shadow-2xl bg-[#070d19]"
+        <CanvasStage
+          zenMode={!leftOpen}
+          onToggleZen={() => setLeftOpen((v) => !v)}
+          allowGalleryFrame={false}
         >
-          <rect width={width} height={height} fill="#070d19" />
-          {mapTitle && (
-            <text
-              x={width / 2}
-              y={30}
-              textAnchor="middle"
-              fill="#f8fafc"
-              fontFamily="Inter, sans-serif"
-              fontSize="18"
-              fontWeight="700"
-            >
-              {mapTitle}
-            </text>
-          )}
-          <g>
-            {nodes.map((node) => {
-              const d = pathGen(node.feature);
-              if (!d) return null;
-              const isHover = hoveredIdx === node.index;
-              return (
-                <path
-                  key={node.id}
-                  d={d}
-                  fill={getFill(node)}
-                  stroke={isHover ? '#ffffff' : '#0b1120'}
-                  strokeWidth={isHover ? 1.4 : 0.6}
-                  className="transition-colors duration-100 cursor-pointer"
-                  onMouseEnter={() => setHoveredIdx(node.index)}
-                />
-              );
-            })}
-          </g>
-        </svg>
+          <svg
+            ref={svgRef}
+            viewBox={`0 0 ${width} ${height}`}
+            onMouseLeave={() => setHoveredIdx(null)}
+            className="w-full max-w-5xl max-h-[calc(100vh-155px)] rounded-xl ring-1 ring-white/10 shadow-[0_24px_60px_-15px_rgba(0,0,0,0.85)] bg-[#070d19]"
+          >
+            <rect width={width} height={height} fill="#070d19" />
+            {mapTitle && (
+              <text
+                x={width / 2}
+                y={30}
+                textAnchor="middle"
+                fill="#f8fafc"
+                fontFamily="Inter, sans-serif"
+                fontSize="18"
+                fontWeight="700"
+              >
+                {mapTitle}
+              </text>
+            )}
+            <g>
+              {nodes.map((node) => {
+                const d = pathGen(node.feature);
+                if (!d) return null;
+                const isHover = hoveredIdx === node.index;
+                return (
+                  <path
+                    key={node.id}
+                    d={d}
+                    fill={getFill(node)}
+                    stroke={isHover ? '#ffffff' : '#0b1120'}
+                    strokeWidth={isHover ? 1.4 : 0.6}
+                    className="transition-colors duration-100 cursor-pointer"
+                    onMouseEnter={() => setHoveredIdx(node.index)}
+                  />
+                );
+              })}
+            </g>
+          </svg>
+        </CanvasStage>
 
-        {/* Legend + Export */}
-        <div className="mt-3 flex flex-wrap items-center justify-center gap-4">
-          <div className="flex items-center gap-2 px-3 py-1 rounded-lg bg-slate-900/90 border border-slate-800 text-[11px] font-mono text-slate-300">
+        {/* Unified Floating Legend + Export Dock */}
+        <div className="absolute bottom-3.5 left-1/2 -translate-x-1/2 z-20 studio-dock flex items-center gap-2.5 px-3 py-1.5 rounded-2xl whitespace-nowrap max-w-[96%]">
+          <div className="flex items-center gap-2 text-[11px] font-mono text-zinc-300">
             <span>
               {matched.minVal.toLocaleString()}
               {unitSuffix}
             </span>
             <div
-              className="w-36 h-2.5 rounded-sm border border-slate-700"
+              className="w-28 h-2.5 rounded-full border border-white/15"
               style={{ background: getPaletteCssGradient(activePalette) }}
             />
             <span>
@@ -434,27 +521,29 @@ export function DataMapStudio() {
             </span>
           </div>
 
+          <div className="w-px h-4 bg-white/10 shrink-0" />
+
           <div className="flex items-center gap-1.5">
             <button
               onClick={handleExportPNG}
-              className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-xs font-semibold text-white cursor-pointer"
+              className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-[11.5px] font-semibold text-white cursor-pointer transition-colors"
             >
               <Download className="w-3.5 h-3.5" />
-              Export HD PNG
+              PNG
             </button>
             <button
               onClick={handleCopyPNG}
-              className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-medium text-slate-200 cursor-pointer"
+              className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-white/[0.06] hover:bg-white/[0.12] text-[11.5px] font-medium text-zinc-200 cursor-pointer transition-colors"
             >
-              {copied ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5 text-slate-300" />}
+              {copied ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5 text-zinc-300" />}
               {copied ? 'Copied' : 'Copy'}
             </button>
             <button
               onClick={handleExportSVG}
-              className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-medium text-slate-200 cursor-pointer"
+              className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-white/[0.06] hover:bg-white/[0.12] text-[11.5px] font-medium text-zinc-200 cursor-pointer transition-colors"
             >
               <FileCode2 className="w-3.5 h-3.5 text-sky-400" />
-              Export SVG
+              SVG
             </button>
           </div>
         </div>

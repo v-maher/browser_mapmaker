@@ -2,35 +2,134 @@
 @import "maplibre-gl/dist/maplibre-gl.css";
 
 @layer base {
+  :root {
+    --studio-bg: #07090e;
+    --studio-panel: #0c1018;
+    --studio-card: #111622;
+    --studio-border: rgba(255, 255, 255, 0.08);
+    --studio-border-strong: rgba(255, 255, 255, 0.14);
+  }
+
   body {
     font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
+    background-color: var(--studio-bg);
     overflow: hidden;
   }
 
   code, pre, .font-mono {
     font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
   }
+
+  .font-display {
+    font-family: 'Space Grotesk', 'Inter', sans-serif;
+  }
+
+  .font-editorial {
+    font-family: 'Instrument Serif', Georgia, serif;
+  }
 }
 
 /* Custom sleek dark scrollbars for studio panels */
 ::-webkit-scrollbar {
-  width: 6px;
-  height: 6px;
+  width: 5px;
+  height: 5px;
 }
 ::-webkit-scrollbar-track {
   background: transparent;
 }
 ::-webkit-scrollbar-thumb {
-  background: rgba(148, 163, 184, 0.25);
+  background: rgba(161, 161, 170, 0.22);
   border-radius: 9999px;
 }
 ::-webkit-scrollbar-thumb:hover {
-  background: rgba(148, 163, 184, 0.45);
+  background: rgba(161, 161, 170, 0.42);
 }
 
-/* Subtle dot grid for map canvas backdrop */
+/* Atmospheric darkroom canvas backdrop with subtle radial spotlight + dot grid */
 .studio-canvas-bg {
-  background-color: #090d16;
-  background-image: radial-gradient(rgba(148, 163, 184, 0.14) 1px, transparent 1px);
-  background-size: 20px 20px;
+  background-color: #07090e;
+  background-image:
+    radial-gradient(ellipse 70% 60% at 50% 48%, rgba(16, 185, 129, 0.055), transparent 72%),
+    radial-gradient(rgba(255, 255, 255, 0.08) 1px, transparent 1px);
+  background-size: 100% 100%, 22px 22px;
+}
+
+/* Elevated studio glass panels & docks */
+.studio-panel {
+  background: linear-gradient(180deg, rgba(14, 18, 28, 0.96) 0%, rgba(10, 13, 20, 0.98) 100%);
+  border-color: rgba(255, 255, 255, 0.075);
+}
+
+.studio-dock {
+  background: rgba(13, 17, 26, 0.88);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  box-shadow:
+    0 20px 50px -12px rgba(0, 0, 0, 0.75),
+    inset 0 1px 0 rgba(255, 255, 255, 0.08);
+}
+
+/* Gallery print frame preview */
+.gallery-frame {
+  padding: 20px;
+  background: linear-gradient(145deg, #f5f1e8 0%, #ebe5d8 100%);
+  border-radius: 4px;
+  box-shadow:
+    0 0 0 10px #18181b,
+    0 0 0 11px rgba(255, 255, 255, 0.12),
+    0 32px 70px -12px rgba(0, 0, 0, 0.85),
+    inset 0 1px 4px rgba(0, 0, 0, 0.14);
+}
+
+/* Custom studio range input */
+input[type='range'].studio-range {
+  -webkit-appearance: none;
+  appearance: none;
+  height: 5px;
+  border-radius: 9999px;
+  outline: none;
+  cursor: pointer;
+}
+
+input[type='range'].studio-range::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 13px;
+  height: 13px;
+  border-radius: 9999px;
+  background: #f4f4f5;
+  border: 2px solid var(--range-accent, #10b981);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.6);
+  transition: transform 0.12s ease, box-shadow 0.12s ease;
+}
+
+input[type='range'].studio-range::-webkit-slider-thumb:hover {
+  transform: scale(1.15);
+  box-shadow: 0 0 0 4px rgba(16, 185, 129, 0.18), 0 1px 4px rgba(0, 0, 0, 0.6);
+}
+
+input[type='range'].studio-range::-moz-range-thumb {
+  width: 13px;
+  height: 13px;
+  border-radius: 9999px;
+  background: #f4f4f5;
+  border: 2px solid var(--range-accent, #10b981);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.6);
+  transition: transform 0.12s ease;
+}
+
+@keyframes toastIn {
+  from {
+    opacity: 0;
+    transform: translate(-50%, 10px) scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: translate(-50%, 0) scale(1);
+  }
+}
+
+.animate-toast {
+  animation: toastIn 0.2s cubic-bezier(0.16, 1, 0.3, 1) forwards;
 }

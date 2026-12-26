@@ -13,6 +13,8 @@ import {
   LayoutGrid,
   Plus,
   X,
+  PanelLeftClose,
+  PanelLeftOpen,
 } from 'lucide-react';
 import type { BBox, SelectedArea } from '../../types';
 import {
@@ -24,6 +26,9 @@ import {
 } from '../../lib/overpassEngine';
 import { searchPlaceNominatim } from '../../lib/boundaries';
 import { SliderInput } from '../SliderInput';
+import { CanvasStage } from '../CanvasStage';
+import { ToggleChip } from '../ToggleChip';
+import { useToast } from '../Toast';
 
 interface CityItem {
   id: string;
@@ -494,6 +499,8 @@ interface UrbanPostersProps {
 }
 
 export function UrbanPosters({ onCacheUpdated }: UrbanPostersProps) {
+  const { showToast } = useToast();
+  const [leftOpen, setLeftOpen] = useState(true);
   const [collageMode, setCollageMode] = useState(false);
   const [collageCols, setCollageCols] = useState(0); // 0 = auto, 2..5
   const [showCollageTitle, setShowCollageTitle] = useState(true);
@@ -782,6 +789,7 @@ export function UrbanPosters({ onCacheUpdated }: UrbanPostersProps) {
     link.download = `mapinasnap_${slug.toLowerCase().replace(/\s+/g, '_')}_streets.png`;
     link.href = off.toDataURL('image/png');
     link.click();
+    showToast(`Exported ${exportSize}px PNG`);
   };
 
   const handleCopyPNG = async () => {
@@ -792,10 +800,11 @@ export function UrbanPosters({ onCacheUpdated }: UrbanPostersProps) {
       if (blob && navigator.clipboard && 'ClipboardItem' in window) {
         await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]);
         setCopied(true);
+        showToast('Copied poster to clipboard');
         setTimeout(() => setCopied(false), 1800);
       }
     } catch {
-      // ignore
+      showToast('Clipboard copy failed', 'warn');
     }
   };
 
@@ -804,17 +813,18 @@ export function UrbanPosters({ onCacheUpdated }: UrbanPostersProps) {
   const maxBin = primaryEntry ? Math.max(1e-6, ...primaryEntry.dataset.bearings) : 1;
 
   return (
-    <div className="flex-1 flex min-h-0 overflow-hidden">
+    <div className="flex-1 flex min-h-0 overflow-hidden relative">
       {/* LEFT SIDEBAR: Compact Single-Screen */}
-      <aside className="w-72 shrink-0 border-r border-slate-800/90 bg-slate-900/60 overflow-y-auto p-3 space-y-2.5">
-        <div className="space-y-1.5">
+      {leftOpen && (
+      <aside className="w-74 shrink-0 border-r studio-panel overflow-y-auto p-3.5 space-y-3">
+        <div className="space-y-2">
           {/* Single vs Collage (2-10 Cities) Switch */}
-          <div className="flex items-center justify-between gap-1">
-            <div className="grid grid-cols-2 gap-0.5 bg-slate-950 p-0.5 rounded-md border border-slate-800 text-[10px] flex-1">
+          <div className="flex items-center justify-between gap-1.5">
+            <div className="grid grid-cols-2 gap-0.5 bg-white/[0.03] p-0.5 rounded-xl border border-white/[0.07] text-[10.5px] flex-1">
               <button
                 onClick={() => setCollageMode(false)}
-                className={`py-1 rounded font-medium cursor-pointer ${
-                  !collageMode ? 'bg-slate-800 text-emerald-300' : 'text-slate-400 hover:text-slate-200'
+                className={`py-1 rounded-lg font-medium cursor-pointer transition-colors ${
+                  !collageMode ? 'bg-emerald-500/15 text-emerald-200 border border-emerald-500/35' : 'text-zinc-400 hover:text-zinc-200 border border-transparent'
                 }`}
               >
                 Single Poster
@@ -826,11 +836,11 @@ export function UrbanPosters({ onCacheUpdated }: UrbanPostersProps) {
                     handleLoadPack(COLLAGE_PACKS[0]);
                   }
                 }}
-                className={`flex items-center justify-center gap-1 py-1 rounded font-medium cursor-pointer ${
-                  collageMode ? 'bg-slate-800 text-amber-300' : 'text-slate-400 hover:text-slate-200'
+                className={`flex items-center justify-center gap-1 py-1 rounded-lg font-medium cursor-pointer transition-colors ${
+                  collageMode ? 'bg-amber-500/15 text-amber-200 border border-amber-500/35' : 'text-zinc-400 hover:text-zinc-200 border border-transparent'
                 }`}
               >
-                <LayoutGrid className="w-2.5 h-2.5" />
+                <LayoutGrid className="w-3 h-3" />
                 Collage (2–10)
               </button>
             </div>
@@ -849,9 +859,16 @@ export function UrbanPosters({ onCacheUpdated }: UrbanPostersProps) {
                 }
               }}
               title="Random city or collage pack"
-              className="flex items-center gap-1 px-2 py-1 rounded-md bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/30 text-[10px] text-emerald-300 cursor-pointer"
+              className="p-1.5 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/30 text-emerald-300 cursor-pointer"
             >
-              <Shuffle className="w-2.5 h-2.5" />
+              <Shuffle className="w-3 h-3" />
+            </button>
+            <button
+              onClick={() => setLeftOpen(false)}
+              title="Collapse sidebar"
+              className="p-1.5 rounded-lg text-zinc-500 hover:text-zinc-200 hover:bg-white/[0.06] cursor-pointer"
+            >
+              <PanelLeftClose className="w-3.5 h-3.5" />
             </button>
           </div>
 
@@ -1081,25 +1098,38 @@ export function UrbanPosters({ onCacheUpdated }: UrbanPostersProps) {
             />
           )}
 
-          <div className="flex items-center justify-between gap-2 text-[10px] text-slate-300">
-            <label className="flex items-center gap-1 cursor-pointer">
-              <input
-                type="checkbox"
-                checked={majorRoadsOnly}
-                onChange={(e) => handleToggleMajorRoads(e.target.checked)}
-                className="accent-emerald-500"
-              />
-              Major roads only
-            </label>
-            <label className="flex items-center gap-1 cursor-pointer">
-              <input
-                type="checkbox"
-                checked={showCenterPin}
-                onChange={(e) => setShowCenterPin(e.target.checked)}
-                className="accent-amber-400"
-              />
-              Center pin
-            </label>
+          <div className="space-y-1.5">
+            <div className="grid grid-cols-2 gap-0.5 bg-white/[0.03] p-0.5 rounded-xl border border-white/[0.07] text-[10.5px]">
+              <button
+                type="button"
+                onClick={() => handleToggleMajorRoads(false)}
+                className={`py-1 rounded-lg font-medium transition-colors cursor-pointer ${
+                  !majorRoadsOnly
+                    ? 'bg-emerald-500/15 text-emerald-200 border border-emerald-500/35'
+                    : 'text-zinc-400 hover:text-zinc-200 border border-transparent'
+                }`}
+              >
+                All Streets
+              </button>
+              <button
+                type="button"
+                onClick={() => handleToggleMajorRoads(true)}
+                className={`py-1 rounded-lg font-medium transition-colors cursor-pointer ${
+                  majorRoadsOnly
+                    ? 'bg-emerald-500/15 text-emerald-200 border border-emerald-500/35'
+                    : 'text-zinc-400 hover:text-zinc-200 border border-transparent'
+                }`}
+              >
+                Major Only
+              </button>
+            </div>
+            <ToggleChip
+              label="Center Pin"
+              checked={showCenterPin}
+              onChange={setShowCenterPin}
+              icon={MapPin}
+              tone="amber"
+            />
           </div>
 
           <button
@@ -1173,15 +1203,13 @@ export function UrbanPosters({ onCacheUpdated }: UrbanPostersProps) {
             ))}
           </div>
 
-          <label className="flex items-center gap-1.5 text-[10px] text-slate-300 cursor-pointer">
-            <input
-              type="checkbox"
-              checked={showCompassOnPoster}
-              onChange={(e) => setShowCompassOnPoster(e.target.checked)}
-              className="accent-emerald-500"
-            />
-            Show Orientation Rose &amp; Grid Order
-          </label>
+          <ToggleChip
+            label="Orientation Rose & Grid Order"
+            checked={showCompassOnPoster}
+            onChange={setShowCompassOnPoster}
+            icon={Compass}
+            tone="amber"
+          />
         </div>
 
         {/* Compact Street Orientation Compass Card (Single mode) */}
@@ -1239,52 +1267,70 @@ export function UrbanPosters({ onCacheUpdated }: UrbanPostersProps) {
           </div>
         )}
       </aside>
+      )}
 
       {/* MAIN POSTER VIEWPORT */}
       <main className="flex-1 relative studio-canvas-bg flex flex-col items-center justify-center p-4 overflow-hidden">
+        {!leftOpen && (
+          <button
+            onClick={() => setLeftOpen(true)}
+            title="Show Urban Controls"
+            className="absolute top-3 left-3 z-20 studio-dock px-2.5 py-1.5 rounded-xl flex items-center gap-1.5 text-[11px] font-medium text-zinc-300 hover:text-white cursor-pointer"
+          >
+            <PanelLeftOpen className="w-3.5 h-3.5 text-emerald-400" />
+            <span>Controls</span>
+          </button>
+        )}
+
         {loading && (
-          <div className="absolute top-3 left-1/2 -translate-x-1/2 z-20 flex items-center gap-2 px-3.5 py-1.5 rounded-lg bg-slate-900/95 border border-slate-700 text-xs text-slate-200 shadow-xl">
+          <div className="absolute top-3 left-1/2 -translate-x-1/2 z-20 studio-dock flex items-center gap-2 px-3.5 py-1.5 rounded-xl text-xs text-zinc-200">
             <Loader2 className="w-3.5 h-3.5 text-emerald-400 animate-spin" />
             Loading vector streets ({displaySliceLabel})...
           </div>
         )}
 
         {error && (
-          <div className="mb-3 px-3.5 py-2 rounded-lg bg-rose-500/15 border border-rose-500/35 text-xs text-rose-200 max-w-md text-center">
+          <div className="absolute top-14 left-1/2 -translate-x-1/2 z-20 px-3.5 py-2 rounded-xl bg-rose-500/15 border border-rose-500/35 text-xs text-rose-200 max-w-md text-center backdrop-blur">
             {error}
           </div>
         )}
 
-        <div className="pb-10 flex items-center justify-center max-w-full">
-          <canvas
-            ref={canvasRef}
-            className="max-w-full max-h-[calc(100vh-120px)] w-auto h-auto rounded-xl shadow-2xl border border-slate-800"
-          />
-        </div>
+        <CanvasStage
+          zenMode={!leftOpen}
+          onToggleZen={() => setLeftOpen((v) => !v)}
+          resetKey={`${collageMode}-${cities.map((c) => c.id).join(',')}`}
+        >
+          <div className="pb-10 flex items-center justify-center max-w-full">
+            <canvas
+              ref={canvasRef}
+              className="max-w-full max-h-[calc(100vh-140px)] w-auto h-auto rounded-lg shadow-[0_24px_60px_-15px_rgba(0,0,0,0.85)] ring-1 ring-white/10"
+            />
+          </div>
+        </CanvasStage>
 
-        <div className="absolute bottom-3 left-1/2 -translate-x-1/2 flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-900/95 backdrop-blur border border-slate-700/80 shadow-xl whitespace-nowrap">
+        <div className="absolute bottom-3.5 left-1/2 -translate-x-1/2 z-20 studio-dock flex items-center gap-1.5 px-2.5 py-1.5 rounded-2xl whitespace-nowrap">
           <select
             value={exportSize}
             onChange={(e) => setExportSize(Number(e.target.value))}
-            className="px-2 py-1 rounded-md bg-slate-950 border border-slate-800 text-[11px] text-slate-200 font-mono"
+            className="px-2 py-1.5 rounded-xl bg-white/[0.04] border border-white/[0.08] text-[11px] text-zinc-200 font-mono focus:outline-none"
           >
-            <option value={1200}>1200px (Web)</option>
-            <option value={2400}>2400px (Print HD)</option>
-            <option value={3600}>3600px (Ultra 4K)</option>
+            <option value={1200} className="bg-zinc-900">1200px (Web)</option>
+            <option value={2400} className="bg-zinc-900">2400px (Print HD)</option>
+            <option value={3600} className="bg-zinc-900">3600px (Ultra 4K)</option>
           </select>
           <button
             onClick={handleExportPNG}
-            className="flex items-center gap-1.5 px-3 py-1 rounded-md bg-emerald-600 hover:bg-emerald-500 text-[11px] font-semibold text-white cursor-pointer"
+            className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-[11.5px] font-semibold text-white cursor-pointer transition-colors"
           >
             <Download className="w-3.5 h-3.5" />
             Export PNG
           </button>
           <button
             onClick={() => void handleCopyPNG()}
-            className="flex items-center gap-1 px-2.5 py-1 rounded-md bg-slate-800 hover:bg-slate-700 text-[11px] font-medium text-slate-200 cursor-pointer"
+            className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-white/[0.06] hover:bg-white/[0.12] text-[11.5px] font-medium text-zinc-200 cursor-pointer transition-colors"
             title="Copy poster directly to clipboard"
           >
-            {copied ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5 text-slate-300" />}
+            {copied ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5 text-zinc-300" />}
             {copied ? 'Copied' : 'Copy'}
           </button>
         </div>

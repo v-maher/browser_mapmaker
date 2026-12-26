@@ -260,6 +260,101 @@ export function demHasOcean(dem: DemGrid): boolean {
   return valid > 0 && water / valid >= 0.005;
 }
 
+export interface TerrainCanvasLayout {
+  uiScale: number;
+  padSide: number;
+  padTop: number;
+  padBottom: number;
+  mapX: number;
+  mapY: number;
+  mapW: number;
+  mapH: number;
+  frameInset: number;
+  frameX: number;
+  frameY: number;
+  frameW: number;
+  frameH: number;
+  canvasW: number;
+  canvasH: number;
+}
+
+/**
+ * Shared layout calculation used by both renderTerrainToCanvas and TerrainStudio's
+ * Elevation Profile Slicer so pointer coordinates stay pixel-accurate.
+ */
+export function computeTerrainCanvasLayout(
+  demWidth: number,
+  demHeight: number,
+  opts: Pick<
+    TerrainRenderOptions,
+    'style' | 'showTitle' | 'showLegend' | 'legendStyle' | 'showDoubleFrame' | 'showGraticule' | 'showCompassRose'
+  >,
+  targetSize?: { width: number; height: number },
+  scaleFactor = 1
+): TerrainCanvasLayout {
+  const s = Math.max(1, scaleFactor);
+  const rawMapW = targetSize ? targetSize.width : Math.round(demWidth * s);
+  const uiScale = Math.max(s, rawMapW / 720);
+
+  const hasFrameOrGrid = Boolean(opts.showDoubleFrame || opts.showGraticule);
+  const frameInset = hasFrameOrGrid ? Math.round(14 * uiScale) : 0;
+  const ridgeExtraTop = opts.style === 'ridgeline' ? Math.round(28 * uiScale) : 0;
+  const legendExtra = opts.showLegend && opts.legendStyle === 'percentiles' ? Math.round(22 * uiScale) : 0;
+
+  const padSide = opts.showGraticule
+    ? Math.round(68 * uiScale)
+    : opts.showDoubleFrame
+      ? Math.round(36 * uiScale)
+      : Math.round(28 * uiScale);
+
+  const padTop =
+    Math.round((opts.showTitle ? 64 : 24) * uiScale) +
+    ridgeExtraTop +
+    (hasFrameOrGrid ? frameInset + Math.round(8 * uiScale) : 0);
+
+  const footerBase = opts.showLegend
+    ? Math.round(72 * uiScale) + legendExtra
+    : opts.showCompassRose
+      ? Math.round(66 * uiScale)
+      : Math.round(24 * uiScale);
+
+  const gridBottomExtra = opts.showGraticule
+    ? frameInset + Math.round(22 * uiScale)
+    : opts.showDoubleFrame
+      ? frameInset + Math.round(10 * uiScale)
+      : 0;
+
+  const padBottom = footerBase + gridBottomExtra;
+
+  const mapW = targetSize ? targetSize.width - padSide * 2 : Math.round(demWidth * s);
+  const mapH = targetSize ? targetSize.height - padTop - padBottom : Math.round(demHeight * s);
+
+  const mapX = padSide;
+  const mapY = padTop;
+  const frameX = mapX - frameInset;
+  const frameY = mapY - frameInset;
+  const frameW = mapW + frameInset * 2;
+  const frameH = mapH + frameInset * 2;
+
+  return {
+    uiScale,
+    padSide,
+    padTop,
+    padBottom,
+    mapX,
+    mapY,
+    mapW,
+    mapH,
+    frameInset,
+    frameX,
+    frameY,
+    frameW,
+    frameH,
+    canvasW: mapW + padSide * 2,
+    canvasH: mapH + padTop + padBottom,
+  };
+}
+
 /**
  * Render a DemGrid onto an HTMLCanvasElement (used for live preview and high-DPI PNG export).
  * scaleFactor > 1 renders crisp upscaled typography, borders, contours, and ridgelines for print.
@@ -279,21 +374,11 @@ export function renderTerrainToCanvas(
     ? cropMaritimeDemIfNeeded(rawDem, hasOceanBathymetry)
     : { dem: rawDem, isMaritime: false };
 
-  const s = Math.max(1, scaleFactor);
-  const rawMapW = targetSize ? targetSize.width : Math.round(dem.width * s);
-  const uiScale = Math.max(s, rawMapW / 720);
+  const layout = computeTerrainCanvasLayout(dem.width, dem.height, opts, targetSize, scaleFactor);
+  const { uiScale, mapX, mapY, mapW, mapH, frameX, frameY, frameW, frameH, canvasW, canvasH } = layout;
 
-  const ridgeExtraTop = opts.style === 'ridgeline' ? Math.round(28 * uiScale) : 0;
-  const padTop = Math.round((opts.showTitle ? 64 : 24) * uiScale) + ridgeExtraTop;
-  const legendExtra = opts.showLegend && opts.legendStyle === 'percentiles' ? Math.round(22 * uiScale) : 0;
-  const padBottom = Math.round((opts.showLegend ? 72 : 24) * uiScale) + legendExtra;
-  const padSide = Math.round(28 * uiScale);
-
-  const mapW = targetSize ? targetSize.width - padSide * 2 : Math.round(dem.width * s);
-  const mapH = targetSize ? targetSize.height - padTop - padBottom : Math.round(dem.height * s);
-
-  canvas.width = mapW + padSide * 2;
-  canvas.height = mapH + padTop + padBottom;
+  canvas.width = canvasW;
+  canvas.height = canvasH;
 
   const ctx = canvas.getContext('2d')!;
   if (isTransparent) {
@@ -327,17 +412,31 @@ export function renderTerrainToCanvas(
   }
   const span = Math.max(1, vmax - vmin);
 
-  if (renderOpts.style === 'hypsometric') {
-    renderHypsometricLayer(ctx, dem, renderOpts, padSide, padTop, mapW, mapH, vmin, span, hasOceanBathymetry);
-  } else if (renderOpts.style === 'ridgeline') {
-    renderRidgelineLayer(ctx, dem, renderOpts, padSide, padTop, mapW, mapH, vmin, span, uiScale, hasOceanBathymetry);
-  } else if (renderOpts.style === 'contours') {
-    renderContoursLayer(ctx, dem, renderOpts, padSide, padTop, mapW, mapH, vmin, vmax, uiScale, hasOceanBathymetry);
+  // Draw lat/lon graticule BEHIND the terrain with labels outside the frame
+  if (renderOpts.showGraticule) {
+    drawGraticuleOverlay(
+      ctx,
+      dem.bbox,
+      mapX,
+      mapY,
+      mapW,
+      mapH,
+      frameX,
+      frameY,
+      frameW,
+      frameH,
+      Boolean(renderOpts.showDoubleFrame),
+      renderOpts.bgColor,
+      uiScale
+    );
   }
 
-  // Draw lat/lon graticule grid (behind labels, over terrain)
-  if (renderOpts.showGraticule) {
-    drawGraticuleOverlay(ctx, dem.bbox, padSide, padTop, mapW, mapH, renderOpts.bgColor, uiScale);
+  if (renderOpts.style === 'hypsometric') {
+    renderHypsometricLayer(ctx, dem, renderOpts, mapX, mapY, mapW, mapH, vmin, span, hasOceanBathymetry);
+  } else if (renderOpts.style === 'ridgeline') {
+    renderRidgelineLayer(ctx, dem, renderOpts, mapX, mapY, mapW, mapH, vmin, span, uiScale, hasOceanBathymetry);
+  } else if (renderOpts.style === 'contours') {
+    renderContoursLayer(ctx, dem, renderOpts, mapX, mapY, mapW, mapH, vmin, vmax, uiScale, hasOceanBathymetry);
   }
 
   // Draw crisp GeoJSON boundary border (suppressed in ridgeline mode and maritime-cropped islands;
@@ -347,8 +446,8 @@ export function renderTerrainToCanvas(
       ctx,
       renderOpts.geometry,
       dem,
-      padSide,
-      padTop,
+      mapX,
+      mapY,
       mapW,
       mapH,
       renderOpts.bgColor,
@@ -358,37 +457,25 @@ export function renderTerrainToCanvas(
     );
   }
 
-  // Draw antique double poster frame
+  // Draw antique double poster frame cleanly OUTSIDE the map inset
   if (renderOpts.showDoubleFrame) {
-    drawDoubleFrameOverlay(ctx, padSide, padTop, mapW, mapH, renderOpts.bgColor, uiScale);
-  }
-
-  // Draw classic 8-point compass rose
-  if (renderOpts.showCompassRose) {
-    drawCompassRoseOverlay(
-      ctx,
-      padSide + mapW - Math.round(34 * uiScale),
-      padTop + mapH - Math.round(34 * uiScale),
-      Math.round(22 * uiScale),
-      renderOpts.bgColor,
-      uiScale
-    );
+    drawDoubleFrameOverlay(ctx, frameX, frameY, frameW, frameH, renderOpts.bgColor, uiScale);
   }
 
   // Draw active A -> B elevation profile transect line
   if (renderOpts.profileLine) {
-    drawProfileTransectOverlay(ctx, renderOpts.profileLine, padSide, padTop, mapW, mapH, uiScale);
+    drawProfileTransectOverlay(ctx, renderOpts.profileLine, mapX, mapY, mapW, mapH, uiScale);
   }
 
   // Draw city markers & labels
   const baseLabelSize = renderOpts.labelSize ?? 11;
   if (renderOpts.showCities && renderOpts.cities && renderOpts.cities.length > 0) {
-    drawCitiesOverlay(ctx, renderOpts.cities, dem.bbox, padSide, padTop, mapW, mapH, uiScale, baseLabelSize);
+    drawCitiesOverlay(ctx, renderOpts.cities, dem.bbox, mapX, mapY, mapW, mapH, uiScale, baseLabelSize);
   }
 
   // Draw Highest / Lowest elevation point annotations
   if (renderOpts.showHighestPoint || renderOpts.showLowestPoint) {
-    drawExtremaOverlay(ctx, dem, renderOpts, padSide, padTop, mapW, mapH, uiScale, baseLabelSize);
+    drawExtremaOverlay(ctx, dem, renderOpts, mapX, mapY, mapW, mapH, uiScale, baseLabelSize);
   }
 
   // Draw Title & Subtitle
@@ -410,6 +497,17 @@ export function renderTerrainToCanvas(
   // Draw Elevation Colorbar Legend
   if (renderOpts.showLegend) {
     drawLegend(ctx, dem, renderOpts, vmin, vmax, canvas.width, canvas.height - Math.round(42 * uiScale), uiScale);
+  }
+
+  // Draw classic 8-point compass rose in the bottom-right footer margin (never overlapping the map)
+  if (renderOpts.showCompassRose) {
+    const compassR = Math.round(16 * uiScale);
+    const compassX = Math.min(
+      canvas.width - Math.round(30 * uiScale),
+      frameX + frameW - Math.round(8 * uiScale)
+    );
+    const compassY = canvas.height - Math.round(32 * uiScale);
+    drawCompassRoseOverlay(ctx, compassX, compassY, compassR, renderOpts.bgColor, uiScale);
   }
 }
 
@@ -928,7 +1026,8 @@ function drawLegend(
   y: number,
   scaleFactor = 1
 ) {
-  const barW = Math.min(Math.round(420 * scaleFactor), canvasW - Math.round(90 * scaleFactor));
+  const sideReserve = opts.showCompassRose ? Math.round(165 * scaleFactor) : Math.round(90 * scaleFactor);
+  const barW = Math.max(Math.round(140 * scaleFactor), Math.min(Math.round(420 * scaleFactor), canvasW - sideReserve));
   const barH = Math.round(12 * scaleFactor);
   const x0 = (canvasW - barW) / 2;
   const lut = getPaletteLUT(opts.paletteId, opts.steppedBands > 0 ? opts.steppedBands : undefined);
@@ -1387,10 +1486,15 @@ export function sampleElevationProfile(
 function drawGraticuleOverlay(
   ctx: CanvasRenderingContext2D,
   bbox: [number, number, number, number],
-  ox: number,
-  oy: number,
-  drawW: number,
-  drawH: number,
+  mapX: number,
+  mapY: number,
+  mapW: number,
+  mapH: number,
+  frameX: number,
+  frameY: number,
+  frameW: number,
+  frameH: number,
+  hasDoubleFrame: boolean,
   bgColor: string,
   scaleFactor: number
 ) {
@@ -1415,59 +1519,103 @@ function drawGraticuleOverlay(
   const latStep = degStep(north - south);
   const isLight = isColorLight(bgColor);
 
+  const outerPad = hasDoubleFrame ? 4 * scaleFactor : 0;
+  const outerLeft = frameX - outerPad;
+  const outerBottom = frameY + frameH + outerPad;
+  const tickLen = 4.5 * scaleFactor;
+
   ctx.save();
-  ctx.strokeStyle = isLight ? 'rgba(15, 23, 42, 0.16)' : 'rgba(226, 232, 240, 0.16)';
-  ctx.fillStyle = isLight ? 'rgba(15, 23, 42, 0.55)' : 'rgba(203, 213, 225, 0.55)';
-  ctx.lineWidth = 0.8 * scaleFactor;
-  ctx.setLineDash([4 * scaleFactor, 4 * scaleFactor]);
+  const gridColor = isLight ? 'rgba(15, 23, 42, 0.16)' : 'rgba(226, 232, 240, 0.16)';
+  const tickColor = isLight ? 'rgba(15, 23, 42, 0.55)' : 'rgba(226, 232, 240, 0.45)';
+  ctx.fillStyle = isLight ? 'rgba(15, 23, 42, 0.7)' : 'rgba(203, 213, 225, 0.7)';
   ctx.font = `500 ${Math.round(8.5 * scaleFactor)}px "JetBrains Mono", monospace`;
+
+  // Subtle single frame border when Double Frame is off so grid ticks anchor cleanly
+  if (!hasDoubleFrame) {
+    ctx.strokeStyle = isLight ? 'rgba(15, 23, 42, 0.28)' : 'rgba(226, 232, 240, 0.22)';
+    ctx.lineWidth = 0.9 * scaleFactor;
+    ctx.strokeRect(frameX, frameY, frameW, frameH);
+  }
 
   const firstLon = Math.ceil(west / lonStep) * lonStep;
   for (let lon = firstLon; lon < east; lon += lonStep) {
-    const x = ox + ((lon - west) / spanX) * drawW;
+    const x = mapX + ((lon - west) / spanX) * mapW;
+
+    // Dashed meridian behind terrain across the framed area
+    ctx.strokeStyle = gridColor;
+    ctx.lineWidth = 0.8 * scaleFactor;
+    ctx.setLineDash([4 * scaleFactor, 4 * scaleFactor]);
     ctx.beginPath();
-    ctx.moveTo(x, oy);
-    ctx.lineTo(x, oy + drawH);
+    ctx.moveTo(x, frameY);
+    ctx.lineTo(x, frameY + frameH);
+    ctx.stroke();
+
+    // Solid exterior tick mark below frame
+    ctx.setLineDash([]);
+    ctx.strokeStyle = tickColor;
+    ctx.lineWidth = 0.9 * scaleFactor;
+    ctx.beginPath();
+    ctx.moveTo(x, outerBottom);
+    ctx.lineTo(x, outerBottom + tickLen);
     ctx.stroke();
 
     const lbl = `${Math.abs(lon).toFixed(lonStep < 1 ? 1 : 0)}°${lon >= 0 ? 'E' : 'W'}`;
     ctx.textAlign = 'center';
     ctx.textBaseline = 'top';
-    ctx.fillText(lbl, x, oy + drawH + 9 * scaleFactor);
+    ctx.fillText(lbl, x, outerBottom + tickLen + 2.5 * scaleFactor);
   }
 
   const firstLat = Math.ceil(south / latStep) * latStep;
   for (let lat = firstLat; lat < north; lat += latStep) {
-    const y = oy + ((latToMercatorY(lat) - mercN) / mercSpanY) * drawH;
+    const y = mapY + ((latToMercatorY(lat) - mercN) / mercSpanY) * mapH;
+
+    // Dashed parallel behind terrain across the framed area
+    ctx.strokeStyle = gridColor;
+    ctx.lineWidth = 0.8 * scaleFactor;
+    ctx.setLineDash([4 * scaleFactor, 4 * scaleFactor]);
     ctx.beginPath();
-    ctx.moveTo(ox, y);
-    ctx.lineTo(ox + drawW, y);
+    ctx.moveTo(frameX, y);
+    ctx.lineTo(frameX + frameW, y);
+    ctx.stroke();
+
+    // Solid exterior tick mark to the left of frame
+    ctx.setLineDash([]);
+    ctx.strokeStyle = tickColor;
+    ctx.lineWidth = 0.9 * scaleFactor;
+    ctx.beginPath();
+    ctx.moveTo(outerLeft, y);
+    ctx.lineTo(outerLeft - tickLen, y);
     ctx.stroke();
 
     const lbl = `${Math.abs(lat).toFixed(latStep < 1 ? 1 : 0)}°${lat >= 0 ? 'N' : 'S'}`;
-    ctx.textAlign = 'left';
-    ctx.textBaseline = 'bottom';
-    ctx.fillText(lbl, ox + 4 * scaleFactor, y - 2 * scaleFactor);
+    ctx.textAlign = 'right';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(lbl, outerLeft - tickLen - 3 * scaleFactor, y);
   }
   ctx.restore();
 }
 
 function drawDoubleFrameOverlay(
   ctx: CanvasRenderingContext2D,
-  ox: number,
-  oy: number,
-  drawW: number,
-  drawH: number,
+  frameX: number,
+  frameY: number,
+  frameW: number,
+  frameH: number,
   bgColor: string,
   scaleFactor: number
 ) {
   const isLight = isColorLight(bgColor);
   ctx.save();
-  ctx.strokeStyle = isLight ? 'rgba(30, 41, 59, 0.7)' : 'rgba(226, 232, 240, 0.55)';
+  ctx.strokeStyle = isLight ? 'rgba(30, 41, 59, 0.72)' : 'rgba(226, 232, 240, 0.55)';
   ctx.lineWidth = 1.6 * scaleFactor;
-  ctx.strokeRect(ox - 2 * scaleFactor, oy - 2 * scaleFactor, drawW + 4 * scaleFactor, drawH + 4 * scaleFactor);
-  ctx.lineWidth = 0.8 * scaleFactor;
-  ctx.strokeRect(ox - 6 * scaleFactor, oy - 6 * scaleFactor, drawW + 12 * scaleFactor, drawH + 12 * scaleFactor);
+  ctx.strokeRect(frameX, frameY, frameW, frameH);
+  ctx.lineWidth = 0.85 * scaleFactor;
+  ctx.strokeRect(
+    frameX - 4 * scaleFactor,
+    frameY - 4 * scaleFactor,
+    frameW + 8 * scaleFactor,
+    frameH + 8 * scaleFactor
+  );
   ctx.restore();
 }
 

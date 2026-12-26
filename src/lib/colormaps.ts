@@ -39,8 +39,8 @@ export const COLOR_PALETTES: ColorPalette[] = [
     id: 'vintage_atlas',
     name: 'Vintage Atlas',
     kind: 'continuous',
-    stops: ['#7c9178', '#a1b08e', '#c7c8a3', '#dcd0ae', '#cbb08a', '#b08c68', '#8e6d53', '#dfd8cc'],
-    description: 'Soft antique printed cartographic hypsometric tint',
+    stops: ['#4b644e', '#6f8767', '#9ead7d', '#c5b482', '#b3895b', '#8c583a', '#6e4430', '#dfd5c3'],
+    description: 'Rich antique engraved cartographic hypsometric tint',
   },
   {
     id: 'muted_spectral',
